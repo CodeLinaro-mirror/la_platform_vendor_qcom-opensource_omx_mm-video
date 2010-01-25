@@ -4314,6 +4314,7 @@ OMX_ERRORTYPE omx_vdec::free_buffer(OMX_IN OMX_HANDLETYPE hComp,
                   "free_buffer on i/p port - pBuffer %x \n",
                   buffer->pBuffer);
          vdec_free_input_buffer(&buf_info, m_use_pmem);
+         buffer->pBuffer = NULL;
          }
 
          QTV_MSG_PRIO1(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
