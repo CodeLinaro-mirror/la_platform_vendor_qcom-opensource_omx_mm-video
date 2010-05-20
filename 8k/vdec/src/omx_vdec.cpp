@@ -5144,6 +5144,7 @@ OMX_ERRORTYPE omx_vdec::
    int push_cnt = 0;
    unsigned nPortIndex = buffer - ((OMX_BUFFERHEADERTYPE *) m_inp_mem_ptr);
    OMX_ERRORTYPE ret = OMX_ErrorNone;
+   bool isUpdatetimestamp = false;
    bool is_frame_no_error = true;
 
    if (nPortIndex < m_inp_buf_count) {
@@ -5161,7 +5162,11 @@ OMX_ERRORTYPE omx_vdec::
                           buffer->nFilledLen,
                           m_vdec_cfg.
                           size_of_nal_length_field,
-                          isNewFrame);
+                          isNewFrame,
+                          isUpdatetimestamp);
+            if(isUpdatetimestamp && (m_pcurrent_frame != NULL)) {
+                m_pcurrent_frame->nTimeStamp = buffer->nTimeStamp;
+            }
          } else
              if (strncmp
             (m_vdec_cfg.kind, "OMX.qcom.video.decoder.vc1",
@@ -5453,6 +5458,7 @@ OMX_ERRORTYPE omx_vdec::
    unsigned nBufferIndex =
        m_pcurrent_frame - ((OMX_BUFFERHEADERTYPE *) m_inp_mem_ptr);
    OMX_BOOL isNewFrame = OMX_FALSE;
+   bool isUpdatetimestamp = false;
    bool is_frame_no_error = true;
 
    if (strncmp(m_vdec_cfg.kind, "OMX.qcom.video.decoder.avc", 26) == 0) {
@@ -5463,7 +5469,11 @@ OMX_ERRORTYPE omx_vdec::
                     buffer->nFilledLen,
                     m_vdec_cfg.
                     size_of_nal_length_field,
-                    isNewFrame);
+                    isNewFrame,
+                    isUpdatetimestamp);
+      if(isUpdatetimestamp && (m_pcurrent_frame != NULL)) {
+           m_pcurrent_frame->nTimeStamp = buffer->nTimeStamp;
+      }
    } else if (strncmp(m_vdec_cfg.kind, "OMX.qcom.video.decoder.vc1", 26) ==
          0) {
       is_frame_no_error =
