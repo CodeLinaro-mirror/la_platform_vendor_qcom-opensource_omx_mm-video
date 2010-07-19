@@ -9411,6 +9411,38 @@ void omx_vdec::fill_extradata(OMX_INOUT OMX_BUFFERHEADERTYPE * pBufHdr,
       pExtraFrameDimension->nActualHeight= frameDetails->cwin.y2 - frameDetails->cwin.y1;
    }
 
+   /* khronos standardized way of converying interlaced info */
+   OMX_STREAMINTERLACEFORMATTYPE *pInterlaceInfo=NULL;
+
+   size =
+       (OMX_EXTRADATA_HEADER_SIZE + sizeof(OMX_STREAMINTERLACEFORMATTYPE) +
+        3) & (~3);
+   pExtraData->nSize = size;
+   pExtraData->nVersion.nVersion = OMX_SPEC_VERSION;
+   pExtraData->nPortIndex = 1;
+   pExtraData->eType = (OMX_EXTRADATATYPE) OMX_ExtraDataInterlaceFormat;   /* Extra Data type */
+   pExtraData->nDataSize = sizeof(OMX_STREAMINTERLACEFORMATTYPE);   /* Size of the supporting data to follow */
+   pInterlaceInfo = (OMX_STREAMINTERLACEFORMATTYPE *) pExtraData->data;
+   pInterlaceInfo ->nSize = sizeof(OMX_STREAMINTERLACEFORMATTYPE);
+   pInterlaceInfo ->nVersion.nVersion = OMX_SPEC_VERSION;
+   pInterlaceInfo ->nPortIndex = 1;
+
+   if (frameDetails->ePicFormat == VDEC_PROGRESSIVE_FRAME)
+   {
+       pInterlaceInfo ->bInterlaceFormat = OMX_FALSE;
+       pInterlaceInfo ->nInterlaceFormats = OMX_InterlaceFrameProgressive;
+   }
+   else if (frameDetails->ePicFormat = VDEC_INTERLACED_FRAME)
+   {
+      pInterlaceInfo ->bInterlaceFormat = OMX_TRUE;
+      if (frameDetails->bTopFieldFirst)
+       pInterlaceInfo ->nInterlaceFormats =
+             OMX_InterlaceInterleaveFrameTopFieldFirst;
+      else
+       pInterlaceInfo ->nInterlaceFormats =
+             OMX_InterlaceInterleaveFrameBottomFieldFirst;
+   }
+
    // append extradata terminator
    addr += size;
    pExtraData = (OMX_OTHER_EXTRADATATYPE *) addr;
