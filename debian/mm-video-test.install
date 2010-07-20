@@ -1,0 +1,4 @@
+usr/bin/mm-vdec-omx-test
+usr/bin/mm-venc-omx-test720p
+usr/bin/mm-video-driver-test
+usr/bin/mm-video-encdrv-test

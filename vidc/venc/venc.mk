@@ -26,11 +26,26 @@ LDFLAGS := -L$(SYSROOTLIB_DIR)
 # hard coding target for 7630
 TARGET := 7630
 
+# definitions
+LIBMAJOR := $(basename $(basename $(LIBVER)))
+
 # ---------------------------------------------------------------------------------
 #					BUILD
 # ---------------------------------------------------------------------------------
 
-all: libOmxVenc.so mm-venc-omx-test720p mm-video-encdrv-test
+all: libOmxVenc.so.$(LIBVER) mm-venc-omx-test720p mm-video-encdrv-test
+
+install:
+	if [ ! -d $(SYSROOTLIB_DIR) ]; then mkdir -p $(SYSROOTLIB_DIR); fi
+	if [ ! -d $(SYSROOTBIN_DIR) ]; then mkdir -p $(SYSROOTBIN_DIR); fi
+	install -m 555 libOmxVenc.so.$(LIBVER) $(SYSROOTLIB_DIR)
+	cd $(SYSROOTLIB_DIR) && ln -s libOmxVenc.so.$(LIBVER) libOmxVenc.so.$(LIBMAJOR)
+	cd $(SYSROOTLIB_DIR) && ln -s libOmxVenc.so.$(LIBMAJOR) libOmxVenc.so
+	install -m 555 mm-venc-omx-test720p $(SYSROOTBIN_DIR)
+	install -m 555 mm-video-encdrv-test $(SYSROOTBIN_DIR)
+
+clean:
+	rm -f libOmxVenc.so.$(LIBVER) mm-venc-omx-test720p mm-video-encdrv-test
 
 # ---------------------------------------------------------------------------------
 #				COMPILE LIBRARY
@@ -51,11 +66,8 @@ CPPFLAGS += -DENABLE_DEBUG_ERROR
 CPPFLAGS += -UINPUT_BUFFER_LOG
 CPPFLAGS += -UOUTPUT_BUFFER_LOG
 
-LDLIBS := -lrt
-LDLIBS += -lpthread
-
-libOmxVenc.so:$(SRCS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_SO) $(LDFLAGS_SO) -Wl,-soname,libOmxVenc.so -o $@ $^ $(LDLIBS)
+libOmxVenc.so.$(LIBVER): $(SRCS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_SO) $(LDFLAGS_SO) -Wl,-soname,libOmxVenc.so.$(LIBMAJOR) -o $@ $^ $(LDLIBS)
 
 # ---------------------------------------------------------------------------------
 #				COMPILE TEST APP
@@ -71,22 +83,17 @@ SRCS += $(VENC_SRC)/test/camera_test.cpp
 SRCS += $(VENC_SRC)/test/venc_util.c
 SRCS += $(VENC_SRC)/test/fb_test.c
 
-mm-venc-omx-test720p: libOmxVenc.so $(SRCS)
+mm-venc-omx-test720p: libOmxVenc.so.$(LIBVER) $(SRCS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $^ $(TEST_LDLIBS)
 
 # ---------------------------------------------------------------------------------
 #				COMPILE TEST APP
 # ---------------------------------------------------------------------------------
 
-TEST_LDLIBS := -lpthread
-TEST_LDLIBS += -ldl
-TEST_LDLIBS += -lstdc++
-TEST_LDLIBS += -lOmxCore
-
 SRCS := $(VENC_SRC)/test/video_encoder_test.c
 SRCS += $(VENC_SRC)/test/queue.c
 
-mm-video-encdrv-test: libOmxVenc.so $(SRCS)
+mm-video-encdrv-test: libOmxVenc.so.$(LIBVER) $(SRCS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $^ $(TEST_LDLIBS)
 
 # ---------------------------------------------------------------------------------

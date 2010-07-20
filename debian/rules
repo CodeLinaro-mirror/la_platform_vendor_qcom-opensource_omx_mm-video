@@ -1,0 +1,92 @@
+#!/usr/bin/make -f
+# -*- makefile -*-
+# Sample debian/rules that uses debhelper.
+# This file was originally written by Joey Hess and Craig Small.
+# As a special exception, when this file is copied by dh-make into a
+# dh-make output file, you may use that output file without restriction.
+# This special exception was added by Craig Small in version 0.37 of dh-make.
+
+# Uncomment this to turn on verbose mode.
+#export DH_VERBOSE=1
+
+
+export LIBVER=1.0.0
+
+# Necessary to interact with LE
+export SRCDIR := $(CURDIR)
+export SYSROOTLIB_DIR := $(CURDIR)/debian/tmp/usr/lib
+export SYSROOTBIN_DIR := $(CURDIR)/debian/tmp/usr/bin
+export SYSROOTINC_DIR := $(CURDIR)/debian/tmp/usr/include
+export QCT_CFLAGS_SO := -fpic
+export QCT_CPPFLAGS := -D__packed__=
+QCT_CPPFLAGS += -DIMAGE_APPS_PROC
+QCT_CPPFLAGS += -DFEATURE_Q_SINGLE_LINK
+QCT_CPPFLAGS += -DFEATURE_Q_NO_SELF_QPTR
+QCT_CPPFLAGS += -DFEATURE_LINUX
+QCT_CPPFLAGS += -DFEATURE_NATIVELINUX
+QCT_CPPFLAGS += -DFEATURE_DSM_DUP_ITEMS
+export KERNEL_DIR := /usr/src/linux-headers-2.6.32-1
+
+
+configure: configure-stamp
+configure-stamp:
+	dh_testdir
+	touch configure-stamp
+
+build: build-stamp
+build-stamp: configure-stamp
+	dh_testdir
+	$(MAKE) -f mm-video.mk
+	touch $@
+
+clean:
+	dh_testdir
+	dh_testroot
+	rm -f build-stamp configure-stamp
+	$(MAKE) -f mm-video.mk clean
+	dh_clean
+
+install: build
+	dh_testdir
+	dh_testroot
+	dh_prep
+	dh_installdirs
+	$(MAKE) -f mm-video.mk install
+
+# Build architecture-independent files here.
+binary-indep: install
+# We have nothing to do by default.
+
+# Build architecture-dependent files here.
+binary-arch: install
+	dh_testdir
+	dh_testroot
+	dh_installchangelogs
+	dh_installdocs
+	dh_installexamples
+	dh_install
+#	dh_installmenu
+#	dh_installdebconf
+#	dh_installlogrotate
+#	dh_installemacsen
+#	dh_installpam
+#	dh_installmime
+#	dh_installinit
+#	dh_installcron
+#	dh_installinfo
+	dh_installman
+	dh_link
+	dh_strip
+	dh_compress
+	dh_fixperms
+#	dh_perl
+#	dh_python
+	dh_makeshlibs
+	dh_installdeb
+	dh_shlibdeps
+	dh_gencontrol
+	dh_md5sums
+	dh_builddeb
+
+binary: binary-indep binary-arch
+.PHONY: build clean binary-indep binary-arch binary install configure

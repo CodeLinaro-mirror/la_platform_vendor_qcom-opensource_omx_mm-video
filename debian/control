@@ -1,0 +1,18 @@
+Source: mm-video
+Priority: extra
+Maintainer: Linux Build <linux.build@codeaurora.org>
+Build-Depends: debhelper (>= 7), mm-core-dev, linux-headers-2.6.32-1
+Standards-Version: 3.8.1
+Section: libs
+
+Package: mm-video-test
+Section: libs
+Architecture: any
+Depends: mm-video (= ${binary:Version})
+Description: OpenMax Video - tests
+
+Package: mm-video
+Section: libs
+Architecture: any
+Depends: mm-core, ${shlibs:Depends}, ${misc:Depends}
+Description: OpenMax Video

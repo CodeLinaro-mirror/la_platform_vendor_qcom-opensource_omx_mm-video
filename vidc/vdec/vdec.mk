@@ -26,12 +26,26 @@ LDFLAGS := -L$(SYSROOTLIB_DIR)
 # hard coding target for 7630
 TARGET := 7630
 
+# definitions
+LIBMAJOR := $(basename $(basename $(LIBVER)))
+
 # ---------------------------------------------------------------------------------
 #					BUILD
 # ---------------------------------------------------------------------------------
 
-all: libOmxVdec.so mm-vdec-omx-test mm-video-driver-test
+all: libOmxVdec.so.$(LIBVER) mm-vdec-omx-test mm-video-driver-test
 
+install:
+	if [ ! -d $(SYSROOTLIB_DIR) ]; then mkdir -p $(SYSROOTLIB_DIR); fi
+	if [ ! -d $(SYSROOTBIN_DIR) ]; then mkdir -p $(SYSROOTBIN_DIR); fi
+	install -m 555 libOmxVdec.so.$(LIBVER) $(SYSROOTLIB_DIR)
+	cd $(SYSROOTLIB_DIR) && ln -s libOmxVdec.so.$(LIBVER) libOmxVdec.so.$(LIBMAJOR)
+	cd $(SYSROOTLIB_DIR) && ln -s libOmxVdec.so.$(LIBMAJOR) libOmxVdec.so
+	install -m 555 mm-vdec-omx-test $(SYSROOTBIN_DIR)
+	install -m 555 mm-video-driver-test $(SYSROOTBIN_DIR)
+
+clean:
+	rm -f libOmxVdec.so.$(LIBVER) mm-vdec-omx-test mm-video-driver-test
 # ---------------------------------------------------------------------------------
 #				COMPILE LIBRARY
 # ---------------------------------------------------------------------------------
@@ -53,11 +67,8 @@ CPPFLAGS += -UINPUT_BUFFER_LOG
 CPPFLAGS += -UOUTPUT_BUFFER_LOG
 CPPFLAGS += -DMAX_RES_720P
 
-LDLIBS := -lrt
-LDLIBS += -lpthread
-
-libOmxVdec.so:$(SRCS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_SO) $(LDFLAGS_SO) -Wl,-soname,libOmxVdec.so -o $@ $^ $(LDLIBS)
+libOmxVdec.so.$(LIBVER): $(SRCS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_SO) $(LDFLAGS_SO) -Wl,-soname,libOmxVdec.so.$(LIBMAJOR) -o $@ $^ $(LDLIBS)
 
 # ---------------------------------------------------------------------------------
 #				COMPILE TEST APP
@@ -71,22 +82,17 @@ TEST_LDLIBS += -lOmxCore
 SRCS := $(VDEC_SRC)/src/queue.c
 SRCS += $(VDEC_SRC)/test/omx_vdec_test.cpp
 
-mm-vdec-omx-test: libOmxVdec.so $(SRCS)
+mm-vdec-omx-test: libOmxVdec.so.$(LIBVER) $(SRCS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $^ $(TEST_LDLIBS)
 
 # ---------------------------------------------------------------------------------
 #				COMPILE TEST APP
 # ---------------------------------------------------------------------------------
 
-TEST_LDLIBS := -lpthread
-TEST_LDLIBS += -ldl
-TEST_LDLIBS += -lstdc++
-TEST_LDLIBS += -lOmxCore
-
 SRCS := $(VDEC_SRC)/src/message_queue.c
 SRCS += $(VDEC_SRC)/test/decoder_driver_test.c
 
-mm-video-driver-test: libOmxVdec.so $(SRCS)
+mm-video-driver-test: libOmxVdec.so.$(LIBVER) $(SRCS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $^ $(TEST_LDLIBS)
 
 # ---------------------------------------------------------------------------------
