@@ -28,6 +28,7 @@ TARGET := 7630
 
 # definitions
 LIBMAJOR := $(basename $(basename $(LIBVER)))
+REGISTRY_TABLE_LIBS ?= libmm-venc-omx.so.1
 
 # ---------------------------------------------------------------------------------
 #					BUILD
@@ -41,6 +42,9 @@ install:
 	install -m 555 libOmxVenc.so.$(LIBVER) $(SYSROOTLIB_DIR)
 	cd $(SYSROOTLIB_DIR) && ln -s libOmxVenc.so.$(LIBVER) libOmxVenc.so.$(LIBMAJOR)
 	cd $(SYSROOTLIB_DIR) && ln -s libOmxVenc.so.$(LIBMAJOR) libOmxVenc.so
+	for lib in $(REGISTRY_TABLE_LIBS); do                                  \
+		cd $(SYSROOTLIB_DIR) && ln -s libOmxVenc.so.$(LIBMAJOR) $$lib; \
+	done
 	install -m 555 mm-venc-omx-test720p $(SYSROOTBIN_DIR)
 	install -m 555 mm-video-encdrv-test $(SYSROOTBIN_DIR)
 

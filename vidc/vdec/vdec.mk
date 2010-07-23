@@ -28,6 +28,7 @@ TARGET := 7630
 
 # definitions
 LIBMAJOR := $(basename $(basename $(LIBVER)))
+REGISTRY_TABLE_LIBS ?= libmm-vdec-omxh264.so.1 libmm-vdec-omxmp4.so.1 libmm-vdec-omxwmv.so.1
 
 # ---------------------------------------------------------------------------------
 #					BUILD
@@ -41,6 +42,9 @@ install:
 	install -m 555 libOmxVdec.so.$(LIBVER) $(SYSROOTLIB_DIR)
 	cd $(SYSROOTLIB_DIR) && ln -s libOmxVdec.so.$(LIBVER) libOmxVdec.so.$(LIBMAJOR)
 	cd $(SYSROOTLIB_DIR) && ln -s libOmxVdec.so.$(LIBMAJOR) libOmxVdec.so
+	for lib in $(REGISTRY_TABLE_LIBS); do                                  \
+		cd $(SYSROOTLIB_DIR) && ln -s libOmxVdec.so.$(LIBMAJOR) $$lib; \
+	done
 	install -m 555 mm-vdec-omx-test $(SYSROOTBIN_DIR)
 	install -m 555 mm-video-driver-test $(SYSROOTBIN_DIR)
 
