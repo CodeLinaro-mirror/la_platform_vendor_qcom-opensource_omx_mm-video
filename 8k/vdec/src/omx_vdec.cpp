@@ -7800,6 +7800,9 @@ OMX_ERRORTYPE omx_vdec::
       }
       return OMX_ErrorHardware;
    }
+   if(m_bInterlaced) {
+     vdec_performance_change_request(m_vdec, VDEC_PERF_SET_MAX);
+   }
 
    if (VDEC_SUCCESS != vdec_commit_memory(m_vdec)) {
       QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR,
