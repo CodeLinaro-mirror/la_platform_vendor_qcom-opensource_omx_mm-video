@@ -76,7 +76,7 @@ static int ven_set_default_buf_properties(struct ven_device* dvenc)
 
   QC_OMX_MSG_HIGH("Update output buffer requirements pcfg:%p \n", pcfg);
   dvenc->output_attrs.min_count = 1;
-  dvenc->output_attrs.actual_count = 4;
+  dvenc->output_attrs.actual_count = 8;
   dvenc->output_attrs.suffix_size = 0;
   dvenc->output_attrs.data_size = pcfg->input_width * pcfg->input_height * 3 / 2;
   dvenc->output_attrs.alignment = VEN_PMEM_ALIGN;
@@ -409,6 +409,8 @@ static int ven_translate_config(struct ven_config_type* psrc,
       pcommon == NULL ||
       pcodec == NULL) {
     QC_OMX_MSG_ERROR( "%s: failed with null parameter \n", __func__);
+     ret = VENC_S_EFAIL;
+     return ret;
   }
 
   memset(pcommon, 0, sizeof(*pcommon));
@@ -576,6 +578,15 @@ static int ven_translate_config(struct ven_config_type* psrc,
   pcommon->input_frame_height  = psrc->base_config.input_height;
   pcommon->output_frame_width  = psrc->base_config.dvs_width;
   pcommon->output_frame_height  = psrc->base_config.dvs_height;
+  
+  if ((pcommon->input_frame_width != ((pcommon->input_frame_width/16)*16)) ||
+     (pcommon->input_frame_height != ((pcommon->input_frame_height/16)*16)) ||
+     (pcommon->output_frame_width != ((pcommon->output_frame_width/16)*16)) ||
+     (pcommon->output_frame_height != ((pcommon->output_frame_height/16)*16)) )
+  {
+    QC_OMX_MSG_ERROR("non multiple of 16 width or height is not supported");
+    ret = VENC_S_ENOTSUPP;
+  }
 
   if (psrc->rotation.rotation == VEN_ROTATION_0)
   {
@@ -675,8 +686,14 @@ int ven_start(struct ven_device *dvenc,
   int ret = 0;
   struct venc_init_config vcfg;
 
-  ven_translate_config(&(dvenc->config), &(vcfg.q6_config.codec_params),
+  ret = ven_translate_config(&(dvenc->config), &(vcfg.q6_config.codec_params),
       &(vcfg.q6_config.config_params));
+
+  if (ret != VENC_S_SUCCESS) {
+      QC_OMX_MSG_ERROR("%s ven_translate_config(...) failed (%d) \n", __func__, ret);
+      return ret;
+    }
+
   memcpy(&(vcfg.q6_bufs), venc_bufs, sizeof(struct venc_buffers));
 
   ven_print_config(&(vcfg.q6_config));
@@ -1118,7 +1135,7 @@ int ven_set_vop_timing(struct ven_device* dvenc,
 {
   if(!vop_timing || !dvenc)
     return -1;
-  memcpy(&dvenc->config.rate_control, vop_timing, sizeof(struct ven_vop_timing_cfg));
+  memcpy(&dvenc->config.vop_timing, vop_timing, sizeof(struct ven_vop_timing_cfg));
   return 0;
 }
 int ven_get_vop_timing(struct ven_device* dvenc,
@@ -1126,7 +1143,7 @@ int ven_get_vop_timing(struct ven_device* dvenc,
 {
   if(!vop_timing || !dvenc)
     return -1;
-  memcpy(vop_timing, &dvenc->config.rate_control, sizeof(struct ven_vop_timing_cfg));
+  memcpy(vop_timing, &dvenc->config.vop_timing, sizeof(struct ven_vop_timing_cfg));
   return 0;
 }
 int ven_set_rotation(struct ven_device* dvenc,
@@ -1207,7 +1224,9 @@ int ven_set_base_cfg(struct ven_device * dvenc,
   dvenc->input_attrs.data_size = pconfig->input_width * pconfig->input_height * 3 / 2;
   dvenc->output_attrs.data_size = pconfig->input_width * pconfig->input_height * 3 / 2;
   dvenc->config.intra_period.num_pframes = pconfig->fps_num * 2 - 1;
-  dvenc->config.vop_timing.vop_time_resolution = pconfig->fps_num * 2;
+  /* removed the vop_time_resolution resetting to default value as we have already set it */
+  /* properly via set_parameter call */
+  //dvenc->config.vop_timing.vop_time_resolution = pconfig->fps_num * 2;
 
   if (new_codec)
   {

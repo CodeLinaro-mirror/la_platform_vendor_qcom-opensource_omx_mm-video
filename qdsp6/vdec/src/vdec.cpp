@@ -63,6 +63,7 @@ static void vdec_reuse_input_cb_handler(void *vdec_context, void *buffer_id);
 
 #define VDEC_INPUT_BUFFER_SIZE  450 * 1024
 #define VDEC_NUM_INPUT_BUFFERS  8
+#define VDEC_NUM_INPUT_BUFFERS_THUMBNAIL_MODE  8
 #define VDEC_MAX_SEQ_HEADER_SIZE 300
 
 struct Vdec_pthread_info {
@@ -84,10 +85,15 @@ static int counter = 0;
 
 int timestamp = 0;
 
-static int getExtraDataSize()
+int getExtraDataSize()
 {
    int extraSize =
-       ((OMX_EXTRADATA_HEADER_SIZE + sizeof(OMX_QCOM_EXTRADATA_FRAMEINFO)+3) & (~3)) + ((OMX_EXTRADATA_HEADER_SIZE+sizeof(OMX_QCOM_EXTRADATA_CODEC_DATA)+3) & (~3)) + ((OMX_EXTRADATA_HEADER_SIZE+sizeof(OMX_QCOM_EXTRADATA_FRAMEDIMENSION)+3) & (~3))+(OMX_EXTRADATA_HEADER_SIZE + 4);                                                                                                                        return extraSize;
+      (((OMX_EXTRADATA_HEADER_SIZE + sizeof(OMX_QCOM_EXTRADATA_FRAMEINFO)+3) & (~3)) +
+       ((OMX_EXTRADATA_HEADER_SIZE+sizeof(OMX_QCOM_EXTRADATA_CODEC_DATA)+3) & (~3)) +
+       ((OMX_EXTRADATA_HEADER_SIZE+sizeof(OMX_QCOM_EXTRADATA_FRAMEDIMENSION)+3) & (~3))+
+       ((OMX_EXTRADATA_HEADER_SIZE+sizeof(OMX_STREAMINTERLACEFORMAT)+3) & (~3))+
+       (OMX_EXTRADATA_HEADER_SIZE + 4));
+   return extraSize;
 }
 
 void vdec_frame_cb_handler(void *vdec_context,
@@ -145,8 +151,8 @@ void vdec_frame_cb_handler(void *vdec_context,
             return;
          } else {
             ++nGoodFrameCnt;
-            dec->ctxt->outputBuffer[index].flags = 0;
-            QTV_MSG_PRIO1(QTVDIAG_GENERAL, QTVDIAG_PRIO_LOW,
+            dec->ctxt->outputBuffer[index].flags = pFrame -> flags;
+            QTV_MSG_PRIO1(QTVDIAG_GENERAL, QTVDIAG_PRIO_HIGH,
                      "vdec: callback status good frame, cnt: %d\n",
                      nGoodFrameCnt);
 
@@ -190,6 +196,20 @@ void vdec_frame_cb_handler(void *vdec_context,
                      QTVDIAG_PRIO_ERROR,
                      "[readframe] - sem_post failed %d\n",
                      errno);;
+
+      /* There is to know the last frame sent by
+       * DSP for every flush, we need this for
+       * the divx time stamp swap logic, also DSP send EOS
+       * status but it does it in a erratic fashion.
+       */
+           static struct vdec_frame vdecFrame;
+           memset(&vdecFrame, 0, sizeof(vdecFrame));
+           vdecFrame.flags |= FRAME_FLAG_EOS;
+           dec->ctxt->frame_done(dec->ctxt, &vdecFrame);
+
+           QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
+                   "vdec: Fake frame EOS for flush done.\n");
+
          }
          break;
       }
@@ -316,7 +336,7 @@ Vdec_ReturnType vdec_close(struct VDecoder *dec)
 }
 
 Vdec_ReturnType vdec_get_input_buf_requirements(struct VDecoder_buf_info *
-                  buf_req)
+                  buf_req, int mode)
 {
    if (NULL == buf_req) {
       QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR,
@@ -325,7 +345,11 @@ Vdec_ReturnType vdec_get_input_buf_requirements(struct VDecoder_buf_info *
    }
 
    buf_req->buffer_size = VDEC_INPUT_BUFFER_SIZE;
-   buf_req->numbuf = VDEC_NUM_INPUT_BUFFERS;
+   if(mode == FLAG_THUMBNAIL_MODE) {
+      buf_req->numbuf = VDEC_NUM_INPUT_BUFFERS_THUMBNAIL_MODE;
+   } else {
+      buf_req->numbuf = VDEC_NUM_INPUT_BUFFERS;
+   }
    return VDEC_SUCCESS;
 }
 
@@ -366,9 +390,9 @@ Vdec_ReturnType vdec_allocate_input_buffer(unsigned int size,
       buf->state = VDEC_BUFFER_WITH_APP;
    } else {
       byte *data = NULL;
-      QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_HIGH,
-              "Allocating input buffer from heap\n");
       data = (byte *) malloc(size * sizeof(byte));
+      QTV_MSG_PRIO1(QTVDIAG_GENERAL, QTVDIAG_PRIO_HIGH,
+              "Allocating input buffer from heap %x\n",data );
       if (data == NULL) {
          QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR,
                  "heap allocation failed\n");
@@ -821,6 +845,12 @@ struct VDecoder *vdec_open(struct vdec_context *ctxt)
               "Adsp Open Failed\n");
       goto fail_initialize;
    }
+   if(FLAG_THUMBNAIL_MODE == init.postproc_flag) {
+      struct vdec_property_info property;
+      property.id = VDEC_PRIORITY;
+      property.property.priority = 0;
+      adsp_setproperty((struct adsp_module *)dec->adsp_module, &property);
+   }
 
    QPERF_RESET(arm_decode);
 
@@ -830,8 +860,15 @@ struct VDecoder *vdec_open(struct vdec_context *ctxt)
    dec->ctxt->inputReq.numMaxBuffers = init.buf_req->input.bufnum_max;
    dec->ctxt->inputReq.bufferSize = init.buf_req->input.bufsize;
 
-   dec->ctxt->outputReq.numMinBuffers = init.buf_req->output.bufnum_min;
-   dec->ctxt->outputReq.numMaxBuffers = init.buf_req->output.bufnum_max;
+   if(init.buf_req->output.bufnum_min < 2) {
+      /* actually according to dsp for thumbnails only 1 o/p buff is enough, but
+         because of some issue for some clips they needed atleast two o/p buffs */
+      dec->ctxt->outputReq.numMinBuffers = 2;
+      dec->ctxt->outputReq.numMaxBuffers = 2;
+   } else {
+      dec->ctxt->outputReq.numMinBuffers = init.buf_req->output.bufnum_min;
+      dec->ctxt->outputReq.numMaxBuffers = init.buf_req->output.bufnum_max;
+   }
    dec->ctxt->outputReq.bufferSize = init.buf_req->output.bufsize;
    QTV_MSG_PRIO2(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
             "vdec_open input numbuf= %d and bufsize= %d\n",
@@ -1024,6 +1061,14 @@ Vdec_ReturnType vdec_post_input_buffer(struct VDecoder * dec,
 
    QTV_MSG_PRIO2(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
             "cookie %d\tbuf_index %d\n", (int)cookie, buf_index);
+
+   input.flags = 0;
+   if((frame->timestamp & SEI_TRIGGER_BIT_VDEC))
+   {
+      /* client want the sei calculation so trigger dsp to do sei math*/
+      input.flags |= SEI_TRIGGER_BIT_QDSP;
+   }
+
    dec->ctxt->inputBuffer[buf_index].omx_cookie = cookie;
    input.pmem_id = dec->ctxt->inputBuffer[buf_index].pmem_id;
    input.timestamp_lo = (int32) (frame->timestamp & 0x00000000FFFFFFFFLL);
@@ -1031,7 +1076,7 @@ Vdec_ReturnType vdec_post_input_buffer(struct VDecoder * dec,
        (int32) ((frame->timestamp & 0xFFFFFFFF00000000LL) >> 32);
    input.size = (uint32) copy_size;
    input.data = (uint32) (dec->ctxt->inputBuffer[buf_index].omx_cookie);
-   input.flags = frame->flags;
+
    //RAJESH: TBD below
    QTV_MSG_PRIO2(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
             "vdec: input->size %d, input->offset %x\n", input.size,
@@ -1250,4 +1295,15 @@ Vdec_ReturnType vdec_flush_port(struct VDecoder * dec, int *nFlushedFrames,
       }
    }
    return retVal;
+}
+Vdec_ReturnType vdec_performance_change_request(struct VDecoder* dec, unsigned int request_type) {
+  if (NULL == dec || NULL == dec->adsp_module) {
+    QTV_MSG_PRIO2(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR,
+      "vdec: error: encountered NULL parameter vdec: 0x%x or adsp_module: 0x%x \n",
+      (unsigned int)dec, dec->adsp_module);
+    return VDEC_EFAILED;
+  }
+  if(adsp_performance_change_request((struct adsp_module *)dec->adsp_module,request_type))
+    return VDEC_EFAILED;
+  return VDEC_SUCCESS;
 }
