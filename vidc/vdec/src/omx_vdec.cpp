@@ -1059,6 +1059,7 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
     drv_ctx.ip_buf.buffer_type = VDEC_BUFFER_TYPE_INPUT;
     drv_ctx.op_buf.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
     drv_ctx.interlace = VDEC_InterlaceFrameProgressive;
+    drv_ctx.picture_order = VDEC_ORDER_DISPLAY;
 
     if (eRet == OMX_ErrorNone)
         eRet = get_buffer_req(&drv_ctx.ip_buf);
@@ -2801,7 +2802,35 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
                     paramIndex);
               break;
           }
-
+#ifdef MAX_RES_720P
+      case OMX_QcomIndexParamVideoDecoderPictureOrder:
+          {
+              QOMX_VIDEO_DECODER_PICTURE_ORDER *pictureOrder =
+                  (QOMX_VIDEO_DECODER_PICTURE_ORDER *)paramData;
+              enum vdec_output_order pic_order = VDEC_ORDER_DISPLAY;
+              DEBUG_PRINT_HIGH("set_parameter: OMX_QcomIndexParamVideoDecoderPictureOrder %d\n",
+                    pictureOrder->eOutputPictureOrder);
+              if (pictureOrder->eOutputPictureOrder == QOMX_VIDEO_DISPLAY_ORDER)
+                  pic_order = VDEC_ORDER_DISPLAY;
+              else if (pictureOrder->eOutputPictureOrder == QOMX_VIDEO_DECODE_ORDER)
+                  pic_order = VDEC_ORDER_DECODE;
+              else
+                  eRet = OMX_ErrorBadParameter;
+              if (eRet == OMX_ErrorNone && pic_order != drv_ctx.picture_order)
+              {
+                  drv_ctx.picture_order = pic_order;
+                  ioctl_msg.in = &drv_ctx.picture_order;
+                  ioctl_msg.out = NULL;
+                  if (ioctl(drv_ctx.video_driver_fd, VDEC_IOCTL_SET_PICTURE_ORDER,
+                      (void*)&ioctl_msg) < 0)
+                  {
+                      DEBUG_PRINT_ERROR("\n Set picture order failed");
+                      eRet = OMX_ErrorUnsupportedSetting;
+                  }
+              }
+              break;
+          }
+#endif
     default:
     {
       DEBUG_PRINT_ERROR("Setparameter: unknown param %d\n", paramIndex);
