@@ -163,6 +163,7 @@ struct video_driver_context
     struct vdec_bufferpayload *ptr_inputbuffer;
     struct vdec_bufferpayload *ptr_outputbuffer;
     struct vdec_output_frameinfo *ptr_respbuffer;
+    struct vdec_framerate frame_rate;
     char kind[128];
 };
 
@@ -580,7 +581,6 @@ private:
     FILE *m_device_file_ptr;
     enum vc1_profile_type m_vc1_profile;
 
-    OMX_U32 frame_rate;
     OMX_S64 prev_ts;
     bool rst_prev_ts;
     OMX_U32 frm_int;

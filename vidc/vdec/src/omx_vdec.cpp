@@ -295,7 +295,6 @@ omx_vdec::omx_vdec(): m_state(OMX_StateInvalid),
                       m_vc1_profile((vc1_profile_type)0),
                       prev_ts(LLONG_MAX),
                       rst_prev_ts(true),
-                      frame_rate(DEFAULT_FPS),
                       frm_int(0),
                       frm_int_top(0),
                       frm_int_bot(0),
@@ -1060,6 +1059,8 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
     drv_ctx.op_buf.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
     drv_ctx.interlace = VDEC_InterlaceFrameProgressive;
     drv_ctx.picture_order = VDEC_ORDER_DISPLAY;
+    drv_ctx.frame_rate.fps_numerator = DEFAULT_FPS;
+    drv_ctx.frame_rate.fps_denominator = 1;
 
     if (eRet == OMX_ErrorNone)
         eRet = get_buffer_req(&drv_ctx.ip_buf);
@@ -2203,7 +2204,8 @@ OMX_ERRORTYPE  omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE     hComp,
       portDefn->format.video.nFrameWidth  =  drv_ctx.video_resolution.frame_width;
       portDefn->format.video.nStride = drv_ctx.video_resolution.stride;
       portDefn->format.video.nSliceHeight = drv_ctx.video_resolution.scan_lines;
-      portDefn->format.video.xFramerate = frame_rate;
+      portDefn->format.video.xFramerate = drv_ctx.frame_rate.fps_numerator /
+                                          drv_ctx.frame_rate.fps_denominator;
       if (0 == portDefn->nPortIndex)
       {
         portDefn->eDir =  OMX_DirInput;
@@ -2501,27 +2503,11 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
              (int)portDefn->format.video.nFrameHeight,
              (int)portDefn->format.video.nFrameWidth);
 
-      if(portDefn->format.video.xFramerate > 0 &&
-         portDefn->format.video.xFramerate <= MAX_SUPPORTED_FPS)
-      {
-          // Frame rate only should be set if this is a "known value" or to
-          // activate ts prediction logic (arbitrary mode only) sending input
-          // timestamps with max value (LLONG_MAX).
-          DEBUG_PRINT_HIGH("set_parameter: frame rate set by omx client : %d",
-                           portDefn->format.video.xFramerate);
-          frame_rate = portDefn->format.video.xFramerate;
-          frm_int = 1e6 / frame_rate;
-          frm_int_top = (frame_rate <= 5)? 1e6 : 1e6  / (frame_rate - 5);
-          frm_int_bot = 1e6  / (frame_rate + 5);
-          DEBUG_PRINT_LOW("set_parameter: frm_int(%u) fint_bot(%u) fint_top(%u) fps(%.2f)",
-                           frm_int, frm_int_bot, frm_int_top, frame_rate);
-      }
-
       if(OMX_DirOutput == portDefn->eDir)
       {
           DEBUG_PRINT_LOW("set_parameter: OMX_IndexParamPortDefinition OP port\n");
           if ( portDefn->nBufferCountActual >= drv_ctx.op_buf.mincount &&
-               portDefn->nBufferSize ==  drv_ctx.op_buf.buffer_size )
+               portDefn->nBufferSize == drv_ctx.op_buf.buffer_size )
           {
               drv_ctx.op_buf.actualcount = portDefn->nBufferCountActual;
               eRet = set_buffer_req(&drv_ctx.op_buf);
@@ -2536,6 +2522,32 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
       }
       else if(OMX_DirInput == portDefn->eDir)
       {
+         if(portDefn->format.video.xFramerate > 0 &&
+            portDefn->format.video.xFramerate <= MAX_SUPPORTED_FPS)
+         {
+            // Frame rate only should be set if this is a "known value" or to
+            // activate ts prediction logic (arbitrary mode only) sending input
+            // timestamps with max value (LLONG_MAX).
+            DEBUG_PRINT_HIGH("set_parameter: frame rate set by omx client : %d",
+                             portDefn->format.video.xFramerate);
+            drv_ctx.frame_rate.fps_numerator = portDefn->format.video.xFramerate;
+            drv_ctx.frame_rate.fps_denominator = 1;
+            frm_int = drv_ctx.frame_rate.fps_denominator * 1e6 /
+                      drv_ctx.frame_rate.fps_numerator;
+            frm_int_top = (drv_ctx.frame_rate.fps_numerator <= 5)? 1e6 :
+                          1e6  / (drv_ctx.frame_rate.fps_numerator - 5);
+            frm_int_bot = 1e6  / (drv_ctx.frame_rate.fps_numerator + 5);
+            ioctl_msg.in = &drv_ctx.frame_rate;
+            if (ioctl (drv_ctx.video_driver_fd, VDEC_IOCTL_SET_FRAME_RATE,
+                       (void*)&ioctl_msg) < 0)
+            {
+              DEBUG_PRINT_ERROR("Setting frame rate failed");
+            }
+            DEBUG_PRINT_LOW("set_parameter: frm_int(%u) fint_bot(%u) fint_top(%u) fps(%.2f)",
+                             frm_int, frm_int_bot, frm_int_top,
+                             drv_ctx.frame_rate.fps_numerator /
+                             (float)drv_ctx.frame_rate.fps_denominator);
+         }
          DEBUG_PRINT_LOW("set_parameter: OMX_IndexParamPortDefinition IP port\n");
          if(drv_ctx.video_resolution.frame_height !=
                portDefn->format.video.nFrameHeight ||
@@ -6234,7 +6246,18 @@ void omx_vdec::set_frame_rate(OMX_S64 act_timestamp, bool min_delta)
       frm_int = new_frame_interval;
       frm_int_top = (frm_int >= 200e3)? 1e6 : (200e3 * frm_int) / (200e3 - frm_int);
       frm_int_bot = (200e3 * frm_int) / (200e3 + frm_int);
-      frame_rate = 1e6 / frm_int;
+      drv_ctx.frame_rate.fps_numerator = 1e6;
+      drv_ctx.frame_rate.fps_denominator = frm_int;
+      DEBUG_PRINT_HIGH("set_frame_rate: frm_int(%u) fint_bot(%u) fint_top(%u) fps(%f)",
+                       frm_int, frm_int_bot, frm_int_top,
+                       drv_ctx.frame_rate.fps_numerator /
+                       (float)drv_ctx.frame_rate.fps_denominator);
+      ioctl_msg.in = &drv_ctx.frame_rate;
+      if (ioctl (drv_ctx.video_driver_fd, VDEC_IOCTL_SET_FRAME_RATE,
+                (void*)&ioctl_msg) < 0)
+      {
+        DEBUG_PRINT_ERROR("Setting frame rate failed");
+      }
     }
   }
   prev_ts = act_timestamp;
