@@ -5840,12 +5840,22 @@ OMX_ERRORTYPE omx_vdec::
             QTV_MSG_PRIO(QTVDIAG_GENERAL,
                     QTVDIAG_PRIO_ERROR,
                     "empty_this_buffer_proxy_subframe_stitching- Bit stream Error send Eventerro\n");
-            m_bInvalidState = true;
-            m_cb.EventHandler(&m_cmp, m_app_data,
-                    OMX_EventError,
-                    OMX_ErrorStreamCorrupt, 0,
-                    NULL);
-            return OMX_ErrorStreamCorrupt;
+
+            /* bitsteam is corrupted beyond improvisation
+             * so moving to invalid state.
+             */
+
+            m_state = OMX_StateInvalid;
+
+            post_event(OMX_EventError,
+                  OMX_ErrorStreamCorrupt,
+                  OMX_COMPONENT_GENERATE_EVENT);
+
+            post_event(OMX_EventError,
+                  OMX_ErrorInvalidState,
+                  OMX_COMPONENT_GENERATE_EVENT);
+
+            return OMX_ErrorInvalidState;
 
          }
       }
@@ -5922,13 +5932,37 @@ OMX_ERRORTYPE omx_vdec::
                         "Copy the new buffer to the current frame allocLen %d\n",
                         m_pcurrent_frame->
                         nAllocLen);
-               memcpy(m_pcurrent_frame->pBuffer +
-                      m_pcurrent_frame->nFilledLen,
-                      buffer->pBuffer +
-                      buffer->nOffset,
-                      buffer->nFilledLen);
-               m_pcurrent_frame->nFilledLen +=
-                   buffer->nFilledLen;
+               if (m_pcurrent_frame->nAllocLen >=
+                  (m_pcurrent_frame->nFilledLen +buffer->nFilledLen)){
+                  memcpy(m_pcurrent_frame->pBuffer +
+                         m_pcurrent_frame->nFilledLen,
+                         buffer->pBuffer +
+                         buffer->nOffset,
+                         buffer->nFilledLen);
+                  m_pcurrent_frame->nFilledLen +=
+                      buffer->nFilledLen;
+               }
+               else{
+                  QTV_MSG_PRIO1(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR,
+                          "Frame size too high [%d], Aborting session\n",(m_pcurrent_frame->nFilledLen +buffer->nFilledLen));
+                  /* bitsteam is corrupted beyond improvisation
+                   * so moving to invalid state.
+                   */
+
+                  m_state = OMX_StateInvalid;
+
+                  post_event(OMX_EventError,
+                        OMX_ErrorStreamCorrupt,
+                        OMX_COMPONENT_GENERATE_EVENT);
+
+                  post_event(OMX_EventError,
+                        OMX_ErrorInvalidState,
+                        OMX_COMPONENT_GENERATE_EVENT);
+
+                  return OMX_ErrorInvalidState;
+
+               }
+
             } else
                 if (find_extra_buffer_index(buffer->pBuffer)
                != -1) {
