@@ -71,6 +71,9 @@ CPPFLAGS += -UINPUT_BUFFER_LOG
 CPPFLAGS += -UOUTPUT_BUFFER_LOG
 CPPFLAGS += -DMAX_RES_720P
 
+LDLIBS := -lpthread
+LDLIBS += -lstdc++
+
 libOmxVdec.so.$(LIBVER): $(SRCS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_SO) $(LDFLAGS_SO) -Wl,-soname,libOmxVdec.so.$(LIBMAJOR) -o $@ $^ $(LDLIBS)
 
@@ -79,14 +82,13 @@ libOmxVdec.so.$(LIBVER): $(SRCS)
 # ---------------------------------------------------------------------------------
 
 TEST_LDLIBS := -lpthread
-TEST_LDLIBS += -ldl
 TEST_LDLIBS += -lstdc++
 TEST_LDLIBS += -lOmxCore
 
 SRCS := $(VDEC_SRC)/src/queue.c
 SRCS += $(VDEC_SRC)/test/omx_vdec_test.cpp
 
-mm-vdec-omx-test: libOmxVdec.so.$(LIBVER) $(SRCS)
+mm-vdec-omx-test: $(SRCS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $^ $(TEST_LDLIBS)
 
 # ---------------------------------------------------------------------------------
@@ -96,7 +98,7 @@ mm-vdec-omx-test: libOmxVdec.so.$(LIBVER) $(SRCS)
 SRCS := $(VDEC_SRC)/src/message_queue.c
 SRCS += $(VDEC_SRC)/test/decoder_driver_test.c
 
-mm-video-driver-test: libOmxVdec.so.$(LIBVER) $(SRCS)
+mm-video-driver-test: $(SRCS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $^ $(TEST_LDLIBS)
 
 # ---------------------------------------------------------------------------------

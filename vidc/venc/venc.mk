@@ -70,6 +70,9 @@ CPPFLAGS += -DENABLE_DEBUG_ERROR
 CPPFLAGS += -UINPUT_BUFFER_LOG
 CPPFLAGS += -UOUTPUT_BUFFER_LOG
 
+LDLIBS := -lpthread
+LDLIBS += -lstdc++
+
 libOmxVenc.so.$(LIBVER): $(SRCS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_SO) $(LDFLAGS_SO) -Wl,-soname,libOmxVenc.so.$(LIBMAJOR) -o $@ $^ $(LDLIBS)
 
@@ -78,7 +81,6 @@ libOmxVenc.so.$(LIBVER): $(SRCS)
 # ---------------------------------------------------------------------------------
 
 TEST_LDLIBS := -lpthread
-TEST_LDLIBS += -ldl
 TEST_LDLIBS += -lstdc++
 TEST_LDLIBS += -lOmxCore
 
@@ -87,7 +89,7 @@ SRCS += $(VENC_SRC)/test/camera_test.cpp
 SRCS += $(VENC_SRC)/test/venc_util.c
 SRCS += $(VENC_SRC)/test/fb_test.c
 
-mm-venc-omx-test720p: libOmxVenc.so.$(LIBVER) $(SRCS)
+mm-venc-omx-test720p: $(SRCS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $^ $(TEST_LDLIBS)
 
 # ---------------------------------------------------------------------------------
@@ -97,7 +99,7 @@ mm-venc-omx-test720p: libOmxVenc.so.$(LIBVER) $(SRCS)
 SRCS := $(VENC_SRC)/test/video_encoder_test.c
 SRCS += $(VENC_SRC)/test/queue.c
 
-mm-video-encdrv-test: libOmxVenc.so.$(LIBVER) $(SRCS)
+mm-video-encdrv-test: $(SRCS)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $^ $(TEST_LDLIBS)
 
 # ---------------------------------------------------------------------------------
