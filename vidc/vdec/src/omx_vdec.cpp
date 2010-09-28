@@ -2597,20 +2597,21 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
 
       if(1 == portFmt->nPortIndex)
       {
+         enum vdec_output_fromat op_format;
          if(portFmt->eColorFormat == OMX_COLOR_FormatYUV420SemiPlanar)
-           drv_ctx.output_format = VDEC_YUV_FORMAT_NV12;
+           op_format = VDEC_YUV_FORMAT_NV12;
          else if(portFmt->eColorFormat ==
            QOMX_COLOR_FormatYUV420PackedSemiPlanar64x32Tile2m8ka)
-           drv_ctx.output_format = VDEC_YUV_FORMAT_TILE_4x2;
+           op_format = VDEC_YUV_FORMAT_TILE_4x2;
          else
            eRet = OMX_ErrorBadParameter;
 
-         if(eRet == OMX_ErrorNone)
+         if(eRet == OMX_ErrorNone && drv_ctx.output_format != op_format)
          {
            /*Set the output format*/
+           drv_ctx.output_format = op_format;
            ioctl_msg.in = &drv_ctx.output_format;
            ioctl_msg.out = NULL;
-
            if (ioctl(drv_ctx.video_driver_fd, VDEC_IOCTL_SET_OUTPUT_FORMAT,
                  (void*)&ioctl_msg) < 0)
            {

@@ -946,25 +946,22 @@ bool extra_data_parser::sei_picture_timing(OMX_S64 &timestamp)
   }
   DEBUG_PRINT_LOW("-->sei_picture_timing: Original TS[%lld]", timestamp);
   if (clock_ts_flag)
-  {
     calc_ts = true;
-  }
   else if (sei_buf_period.is_valid)
   {
     clock_ts = calculate_ts(pic_param.cpb_removal_delay);
     calc_ts = true;
   }
-  else
-  {
-    DEBUG_PRINT_ERROR("NO TIMING INFO PRESENT! Cannot calculate timestamp...");
-  }
-  if (calc_ts && !VALID_TS(timestamp))
-  {
-    timestamp = clock_ts;
-    DEBUG_PRINT_LOW("-->sei_picture_timing: Updated TS[%lld]", timestamp);
-  }
-  else
-    calc_ts = false;
+  if (!VALID_TS(timestamp))
+    if (calc_ts)
+    {
+      timestamp = clock_ts;
+      DEBUG_PRINT_LOW("-->sei_picture_timing: Updated TS[%lld]", timestamp);
+    }
+    else
+    {
+      DEBUG_PRINT_ERROR("NO TIMING INFO PRESENT! Cannot calculate timestamp...");
+    }
   au_num++;
   DEBUG_PRINT_LOW("@@sei_picture_timing: OUT");
   return calc_ts;
