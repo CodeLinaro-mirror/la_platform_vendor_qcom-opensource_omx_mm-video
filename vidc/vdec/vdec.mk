@@ -28,7 +28,11 @@ TARGET := 7630
 
 # definitions
 LIBMAJOR := $(basename $(basename $(LIBVER)))
-REGISTRY_TABLE_LIBS ?= libmm-vdec-omxh264.so.1 libmm-vdec-omxmp4.so.1 libmm-vdec-omxwmv.so.1
+REGISTRY_TABLE_LIBS ?= \
+	libmm-vdec-omxh264.so.1 \
+	libmm-vdec-omxmp4.so.1 \
+	libmm-vdec-omxwmv.so.1 \
+	libmm-vdec-omxdivx.so.1
 
 # ---------------------------------------------------------------------------------
 #					BUILD
