@@ -569,20 +569,10 @@ bool extra_data_parser::parse_extradata(OMX_BUFFERHEADERTYPE *p_buf_hdr,
       ts_in_metadata = parse_sei(&p_buf_hdr->nTimeStamp);
     }
 #endif
-    //Extra data order from driver :
-    // 1) QPInfo(DISABLED)
-    // 2) ConcealMB(ENABLED)
-    // 3) VC1Param(DISABLED)
-    // 4) SEI(ENABLED)
-    // 5) VUI(ENABLED)
-    if (p_sei)
-      p_extra = p_sei;
-    else if(p_vui)
-      p_extra = p_vui;
     if (!(pan_scan_param.rect_id & NO_PAN_SCAN_BIT))
     {
       append_frame_info_extradata(p_extra, interlace_fmt);
-      p_extra += p_extra->nSize;
+      p_extra = (OMX_OTHER_EXTRADATATYPE *) (((OMX_U8 *) p_extra) + p_extra->nSize);
     }
   }
   if (interlace_fmt != VDEC_InterlaceFrameProgressive && p_extra != NULL &&
@@ -590,7 +580,7 @@ bool extra_data_parser::parse_extradata(OMX_BUFFERHEADERTYPE *p_buf_hdr,
   {
     p_buf_hdr->nFlags |= OMX_BUFFERFLAG_EXTRADATA;
     append_interlace_extradata(p_extra, interlace_fmt);
-    p_extra += p_extra->nSize;
+    p_extra = (OMX_OTHER_EXTRADATATYPE *) (((OMX_U8 *) p_extra) + p_extra->nSize);
   }
   if (p_buf_hdr->nFlags & OMX_BUFFERFLAG_EXTRADATA)
     append_terminator_extradata(p_extra);
