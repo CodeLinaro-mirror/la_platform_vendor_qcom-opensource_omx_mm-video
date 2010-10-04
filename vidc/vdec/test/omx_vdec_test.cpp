@@ -187,6 +187,8 @@ OMX_PARAM_PORTDEFINITIONTYPE portFmt;
 OMX_PORT_PARAM_TYPE portParam;
 OMX_ERRORTYPE error;
 OMX_COLOR_FORMATTYPE color_fmt;
+QOMX_VIDEO_DECODER_PICTURE_ORDER picture_order;
+
 #ifdef MAX_RES_1080P
 unsigned int color_fmt_type = 1;
 #else
@@ -876,6 +878,7 @@ int main(int argc, char **argv)
     int num=0;
     int outputOption = 0;
     int test_option = 0;
+    int pic_order = 0;
     OMX_ERRORTYPE result;
     sliceheight = height = 144;
     stride = width = 176;
@@ -891,8 +894,8 @@ int main(int argc, char **argv)
     if(argc > 2)
     {
       codec_format_option = (codec_format)atoi(argv[2]);
-      // file_type, out_op, tst_op, nal_sz, disp_win, rt_dis, (fps), color
-      int param[9] = {2, 1, 1, 0, 0, 0, 0xFF, 0xFF};
+      // file_type, out_op, tst_op, nal_sz, disp_win, rt_dis, (fps), color, pic_order
+      int param[9] = {2, 1, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF};
       int next_arg = 3, idx = 0;
       while (argc > next_arg && idx < 9)
       {
@@ -923,6 +926,7 @@ int main(int argc, char **argv)
         }
       }
       color_fmt_type = (param[idx] != 0xFF)? param[idx++] : color_fmt_type;
+      pic_order = (param[idx] != 0xFF)? param[idx++] : 0;
       printf("Executing DynPortReconfig QCIF 144 x 176 \n");
     }
     else
@@ -1062,6 +1066,13 @@ int main(int argc, char **argv)
       scanf("%d", &color_fmt_type);
       fflush(stdin);
 
+      printf(" *********************************************\n");
+      printf(" Output picture order option: \n");
+      printf(" *********************************************\n");
+      printf(" 0 --> Display order\n 1 --> Decode order\n");
+      fflush(stdin);
+      scanf("%d", &pic_order);
+      fflush(stdin);
     }
     if (file_type_option >= FILE_TYPE_COMMON_CODEC_MAX)
     {
@@ -1084,6 +1095,11 @@ int main(int argc, char **argv)
           printf("Error: Unknown code %d\n", codec_format_option);
       }
     }
+
+    CONFIG_VERSION_SIZE(picture_order);
+    picture_order.eOutputPictureOrder = QOMX_VIDEO_DISPLAY_ORDER;
+    if (pic_order == 1)
+      picture_order.eOutputPictureOrder = QOMX_VIDEO_DECODE_ORDER;
 
     if (outputOption == 0)
     {
@@ -1711,6 +1727,17 @@ int Play_Decoder()
         DEBUG_PRINT_ERROR("\n Error in retrieving supported color formats");
         return -1;
     }
+#ifdef MAX_RES_720P
+    picture_order.nPortIndex = 1;
+    DEBUG_PRINT("\nSet picture order\n");
+    if(OMX_SetParameter(dec_handle,
+	   (OMX_INDEXTYPE)OMX_QcomIndexParamVideoDecoderPictureOrder,
+       (OMX_PTR)&picture_order) != OMX_ErrorNone)
+    {
+        DEBUG_PRINT_ERROR("\n ERROR: Setting picture order!");
+        return -1;
+    }
+#endif
     DEBUG_PRINT("\nVideo format: W x H (%d x %d)",
       portFmt.format.video.nFrameWidth,
       portFmt.format.video.nFrameHeight);
@@ -2461,7 +2488,7 @@ static int Read_Buffer_From_VC1_File(OMX_BUFFERHEADERTYPE  *pBufHdr)
 
 static int Read_Buffer_From_DivX_4_5_6_File(OMX_BUFFERHEADERTYPE  *pBufHdr)
 {
-#define MAX_NO_B_FRMS 3 // Number of non-b-frames packed in each buffer
+#define MAX_NO_B_FRMS 1 // Number of non-b-frames packed in each buffer
 #define N_PREV_FRMS_B 1 // Number of previous non-b-frames packed
                         // with a set of consecutive b-frames
 #define FRM_ARRAY_SIZE (MAX_NO_B_FRMS + N_PREV_FRMS_B)
