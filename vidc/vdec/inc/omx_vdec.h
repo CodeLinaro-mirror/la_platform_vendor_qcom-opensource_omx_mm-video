@@ -160,6 +160,7 @@ extern "C" {
 //    OMX_TIMEINFO_EXTRADATA
 
 //#define DEFAULT_EXTRADATA (OMX_FRAMEINFO_EXTRADATA|OMX_INTERLACE_EXTRADATA)
+#define MAX_NUM_INPUT_OUTPUT_BUFFERS 32
 
 enum port_indexes
 {
@@ -407,6 +408,24 @@ private:
 
     };
 
+    struct ts_entry
+    {
+        OMX_TICKS timestamp;
+        bool valid;
+    };
+
+    struct ts_arr_list
+    {
+        ts_entry m_ts_arr_list[MAX_NUM_INPUT_OUTPUT_BUFFERS];
+
+        ts_arr_list();
+        ~ts_arr_list();
+
+        bool insert_ts(OMX_TICKS ts);
+        bool pop_min_ts(OMX_TICKS &ts);
+        bool reset_ts_list();
+    };
+
     bool allocate_done(void);
     bool allocate_input_done(void);
     bool allocate_output_done(void);
@@ -547,6 +566,8 @@ private:
     OMX_BUFFERHEADERTYPE  *m_inp_mem_ptr;
     // Output memory pointer
     OMX_BUFFERHEADERTYPE  *m_out_mem_ptr;
+    // Timestamp list
+    ts_arr_list           m_timestamp_list;
 
     bool input_flush_progress;
     bool output_flush_progress;
@@ -618,6 +639,8 @@ private:
     bool in_reconfig;
     h264_stream_parser *h264_parser;
     OMX_U32 client_extradata;
+    OMX_NATIVE_WINDOWTYPE m_display_id;
+    bool m_debug_timestamp;
 #ifdef OMX_VDEC_PERF
     perf_metrics fps_metrics;
     perf_metrics dec_time;
