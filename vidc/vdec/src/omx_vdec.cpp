@@ -52,6 +52,15 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <sys/mman.h>
 #endif //_ANDROID_
 
+#ifdef _ANDROID_
+#undef USE_EGL_IMAGE_GPU
+#endif
+
+#ifdef USE_EGL_IMAGE_GPU
+#include <EGL/egl.h>
+#include <EGL/eglQCOM.h>
+#endif
+
 #ifdef INPUT_BUFFER_LOG
 FILE *inputBufferFile1;
 char inputfilename [] = "/data/input-bitstream.\0\0\0\0";
@@ -61,11 +70,6 @@ FILE *outputBufferFile1;
 char outputfilename [] = "/data/output.yuv";
 #endif
 
-#define H264_SUPPORTED_WIDTH (480)
-#define H264_SUPPORTED_HEIGHT (368)
-
-#define MPEG4_SUPPORTED_WIDTH (480)
-#define MPEG4_SUPPORTED_HEIGHT (368)
 #define DEFAULT_FPS 30
 #define MAX_SUPPORTED_FPS 120
 
@@ -109,7 +113,7 @@ void* async_message_thread (void *input)
     ioctl_msg.out = (void*)&vdec_msg;
 
     /*Wait for a message from the video decoder driver*/
-    if (ioctl ( omx->driver_context.video_driver_fd,VDEC_IOCTL_GET_NEXT_MSG,
+    if (ioctl ( omx->drv_ctx.video_driver_fd,VDEC_IOCTL_GET_NEXT_MSG,
                 (void*)&ioctl_msg) < 0)
     {
       DEBUG_PRINT_ERROR("\n Error in ioctl read next msg");
@@ -262,26 +266,15 @@ RETURN VALUE
 ========================================================================== */
 omx_vdec::omx_vdec(): m_state(OMX_StateInvalid),
                       m_app_data(NULL),
-                      m_color_format(OMX_COLOR_FormatYUV420Planar),
                       m_inp_mem_ptr(NULL),
                       m_out_mem_ptr(NULL),
+                      m_phdr_pmem_ptr(NULL),
                       pending_input_buffers(0),
                       pending_output_buffers(0),
-                      m_out_buf_count(0),
                       m_out_bm_count(0),
-                      m_inp_buf_count(OMX_VIDEO_DEC_NUM_INPUT_BUFFERS),
-                      m_inp_buf_size(OMX_VIDEO_DEC_INPUT_BUFFER_SIZE),
                       m_inp_bm_count(0),
                       m_inp_bPopulated(OMX_FALSE),
                       m_out_bPopulated(OMX_FALSE),
-                      m_height(0),
-                      m_width(0),
-                      m_port_height(0),
-                      m_port_width(0),
-                      m_crop_x(0),
-                      m_crop_y(0),
-                      m_crop_dx(0),
-                      m_crop_dy(0),
                       m_flags(0),
                       m_inp_bEnabled(OMX_TRUE),
                       m_out_bEnabled(OMX_TRUE),
@@ -292,9 +285,6 @@ omx_vdec::omx_vdec(): m_state(OMX_StateInvalid),
                       input_flush_progress (false),
                       input_use_buffer (false),
                       output_use_buffer (false),
-                      m_ineos_reached (0),
-                      m_outeos_pending (0),
-                      m_outeos_reached (0),
                       arbitrary_bytes (true),
                       psource_frame (NULL),
                       pdest_frame (NULL),
@@ -309,25 +299,33 @@ omx_vdec::omx_vdec(): m_state(OMX_StateInvalid),
                       first_frame(0),
                       first_buffer(NULL),
                       first_frame_size (0),
-                      stride(0),
-                      scan_lines(0),
                       m_error_propogated(false),
                       m_device_file_ptr(NULL),
                       m_vc1_profile((vc1_profile_type)0),
-                      valid_prev_ts(false),
-                      prev_frame_ts(0),
-                      frame_interval(~((unsigned int)0)),
-                      frame_rate(DEFAULT_FPS),
-		      m_in_alloc_cnt(0)
+                      prev_ts(LLONG_MAX),
+                      rst_prev_ts(true),
+                      frm_int(0),
+                      frm_int_top(0),
+                      frm_int_bot(0),
+                      m_in_alloc_cnt(0),
+                      m_display_id(NULL),
+                      ouput_egl_buffers(false),
+#ifdef _ANDROID_
+                      m_heap_ptr(NULL),
+#endif
+                      in_reconfig(false)
 {
   /* Assumption is that , to begin with , we have all the frames with decoder */
-  DEBUG_PRINT_HIGH("\n In OMX vdec Constuctor");
+  DEBUG_PRINT_HIGH("In OMX vdec Constructor");
+#ifdef OMX_VDEC_PERF
+  dec_time.start();
+#endif
   memset(&m_cmp,0,sizeof(m_cmp));
   memset(&m_cb,0,sizeof(m_cb));
-  memset (&driver_context,0,sizeof(driver_context));
+  memset (&drv_ctx,0,sizeof(drv_ctx));
   memset (&h264_scratch,0,sizeof (OMX_BUFFERHEADERTYPE));
   memset (m_hwdevice_name,0,sizeof(m_hwdevice_name));
-  driver_context.video_driver_fd = -1;
+  drv_ctx.video_driver_fd = -1;
   m_vendor_config.pData = NULL;
   pthread_mutex_init(&m_lock, NULL);
   sem_init(&m_cmd_lock,0,0);
@@ -350,19 +348,22 @@ RETURN VALUE
 omx_vdec::~omx_vdec()
 {
   m_pmem_info = NULL;
-  m_port_width = m_port_height = 0;
-  DEBUG_PRINT_HIGH("\n In OMX vdec Destructor");
+  DEBUG_PRINT_HIGH("In OMX vdec Destructor");
   if(m_pipe_in) close(m_pipe_in);
   if(m_pipe_out) close(m_pipe_out);
   m_pipe_in = -1;
   m_pipe_out = -1;
-  DEBUG_PRINT_HIGH("\n Waiting on OMX Msg Thread exit");
+  DEBUG_PRINT_HIGH("Waiting on OMX Msg Thread exit");
   pthread_join(msg_thread_id,NULL);
-  DEBUG_PRINT_HIGH("\n Waiting on OMX Async Thread exit");
+  DEBUG_PRINT_HIGH("Waiting on OMX Async Thread exit");
   pthread_join(async_thread_id,NULL);
   pthread_mutex_destroy(&m_lock);
   sem_destroy(&m_cmd_lock);
-  DEBUG_PRINT_HIGH("\n Exit OMX vdec Destructor");
+#ifdef OMX_VDEC_PERF
+  DEBUG_PRINT_HIGH("--> TOTAL PROCESSING TIME");
+  dec_time.end();
+#endif
+  DEBUG_PRINT_HIGH("Exit OMX vdec Destructor");
 }
 
 /* ======================================================================
@@ -410,7 +411,7 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
       pThis->m_cmd_q.pop_entry(&p1,&p2,&ident);
     }
 
-    if (qsize == 0)
+    if (qsize == 0 && pThis->m_state != OMX_StatePause)
     {
       qsize = pThis->m_ftb_q.m_size;
       if (qsize)
@@ -419,7 +420,7 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
       }
     }
 
-    if (qsize == 0)
+    if (qsize == 0 && pThis->m_state != OMX_StatePause)
     {
       qsize = pThis->m_etb_q.m_size;
       if (qsize)
@@ -469,6 +470,12 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
 
               case OMX_CommandPortDisable:
                 DEBUG_PRINT_HIGH("\n OMX_CommandPortDisable complete for port [%d]", p2);
+                if (p2 == OMX_CORE_OUTPUT_PORT_INDEX && pThis->in_reconfig)
+                {
+                  pThis->in_reconfig = false;
+                  pThis->drv_ctx.op_buf = pThis->op_buf_rcnfg;
+                  pThis->set_buffer_req(&pThis->drv_ctx.op_buf);
+                }
                 pThis->m_cb.EventHandler(&pThis->m_cmp, pThis->m_app_data,
                                       OMX_EventCmdComplete, p1, p2, NULL );
                 break;
@@ -545,23 +552,17 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
             DEBUG_PRINT_ERROR("\n OMX_COMPONENT_GENERATE_FBD failure");
             pThis->omx_report_error ();
           }
-          else
-          {
-             if ( pThis->fill_buffer_done(&pThis->m_cmp,
+          else if ( pThis->fill_buffer_done(&pThis->m_cmp,
                   (OMX_BUFFERHEADERTYPE *)p1) != OMX_ErrorNone )
-             {
-               DEBUG_PRINT_ERROR("\n fill_buffer_done failure");
-               pThis->omx_report_error ();
-             }
+          {
+            DEBUG_PRINT_ERROR("\n fill_buffer_done failure");
+            pThis->omx_report_error ();
           }
           break;
 
         case OMX_COMPONENT_GENERATE_EVENT_INPUT_FLUSH:
-          DEBUG_PRINT_HIGH("\n Flush i/p Port complete");
-          pThis->input_flush_progress = false;
-          DEBUG_PRINT_LOW("\n Input flush done pending input %d",
-                             pThis->pending_input_buffers);
-
+          DEBUG_PRINT_HIGH("\n Driver flush i/p Port complete");
+          pThis->execute_input_flush();
           if (pThis->m_cb.EventHandler)
           {
             if (p2 != VDEC_S_SUCCESS)
@@ -587,7 +588,7 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
                 if (!pThis->output_flush_progress)
                 {
                    DEBUG_PRINT_LOW("\n Output flush done hence issue stop");
-                   if (ioctl (pThis->driver_context.video_driver_fd,
+                   if (ioctl (pThis->drv_ctx.video_driver_fd,
                               VDEC_IOCTL_CMD_STOP,NULL ) < 0)
                    {
                      DEBUG_PRINT_ERROR("\n VDEC_IOCTL_CMD_STOP failed");
@@ -601,46 +602,44 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
           break;
 
         case OMX_COMPONENT_GENERATE_EVENT_OUTPUT_FLUSH:
-        DEBUG_PRINT_HIGH("\n Flush o/p Port complete");
-        pThis->output_flush_progress = false;
-        DEBUG_PRINT_LOW("\n Output flush done pending buf %d",pThis->pending_output_buffers);
+          DEBUG_PRINT_HIGH("\n Driver flush o/p Port complete");
+          pThis->execute_output_flush();
 
-        if (pThis->m_cb.EventHandler)
-        {
-          if (p2 != VDEC_S_SUCCESS)
+          if (pThis->m_cb.EventHandler)
           {
-            DEBUG_PRINT_ERROR("\n OMX_COMPONENT_GENERATE_EVENT_OUTPUT_FLUSH failed");
-            pThis->omx_report_error ();
-          }
-          else
-          {
-            /*Check if we need generate event for Flush done*/
-            if(BITMASK_PRESENT(&pThis->m_flags,
-                               OMX_COMPONENT_OUTPUT_FLUSH_PENDING))
+            if (p2 != VDEC_S_SUCCESS)
             {
-              DEBUG_PRINT_LOW("\n Notify Output Flush done");
-              BITMASK_CLEAR (&pThis->m_flags,OMX_COMPONENT_OUTPUT_FLUSH_PENDING);
-
-              pThis->m_cb.EventHandler(&pThis->m_cmp, pThis->m_app_data,
-                                       OMX_EventCmdComplete,OMX_CommandFlush,
-                                       OMX_CORE_OUTPUT_PORT_INDEX,NULL );
+              DEBUG_PRINT_ERROR("\n OMX_COMPONENT_GENERATE_EVENT_OUTPUT_FLUSH failed");
+              pThis->omx_report_error ();
             }
-            if (BITMASK_PRESENT(&pThis->m_flags ,OMX_COMPONENT_IDLE_PENDING))
+            else
             {
-              if (!pThis->input_flush_progress)
+              /*Check if we need generate event for Flush done*/
+              if(BITMASK_PRESENT(&pThis->m_flags,
+                                 OMX_COMPONENT_OUTPUT_FLUSH_PENDING))
               {
-                DEBUG_PRINT_LOW("\n Input flush done hence issue stop");
-                if (ioctl (pThis->driver_context.video_driver_fd,
-                           VDEC_IOCTL_CMD_STOP,NULL ) < 0)
+                DEBUG_PRINT_LOW("\n Notify Output Flush done");
+                BITMASK_CLEAR (&pThis->m_flags,OMX_COMPONENT_OUTPUT_FLUSH_PENDING);
+                pThis->m_cb.EventHandler(&pThis->m_cmp, pThis->m_app_data,
+                                         OMX_EventCmdComplete,OMX_CommandFlush,
+                                         OMX_CORE_OUTPUT_PORT_INDEX,NULL );
+              }
+              if (BITMASK_PRESENT(&pThis->m_flags ,OMX_COMPONENT_IDLE_PENDING))
+              {
+                if (!pThis->input_flush_progress)
                 {
-                  DEBUG_PRINT_ERROR("\n VDEC_IOCTL_CMD_STOP failed");
-                  pThis->omx_report_error ();
+                  DEBUG_PRINT_LOW("\n Input flush done hence issue stop");
+                  if (ioctl (pThis->drv_ctx.video_driver_fd,
+                             VDEC_IOCTL_CMD_STOP,NULL ) < 0)
+                  {
+                    DEBUG_PRINT_ERROR("\n VDEC_IOCTL_CMD_STOP failed");
+                    pThis->omx_report_error ();
+                  }
                 }
               }
             }
           }
-        }
-        break;
+          break;
 
         case OMX_COMPONENT_GENERATE_START_DONE:
           DEBUG_PRINT_HIGH("\n Rxd OMX_COMPONENT_GENERATE_START_DONE");
@@ -668,7 +667,7 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
               else if (BITMASK_PRESENT(&pThis->m_flags,
                                        OMX_COMPONENT_PAUSE_PENDING))
               {
-                if (ioctl (pThis->driver_context.video_driver_fd,
+                if (ioctl (pThis->drv_ctx.video_driver_fd,
                            VDEC_IOCTL_CMD_PAUSE,NULL ) < 0)
                 {
                   DEBUG_PRINT_ERROR("\n VDEC_IOCTL_CMD_PAUSE failed");
@@ -694,6 +693,7 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
             }
             else
             {
+              pThis->complete_pending_buffer_done_cbs();
               if(BITMASK_PRESENT(&pThis->m_flags,OMX_COMPONENT_PAUSE_PENDING))
               {
                 DEBUG_PRINT_LOW("\n OMX_COMPONENT_GENERATE_PAUSE_DONE nofity");
@@ -746,6 +746,7 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
             }
             else
             {
+              pThis->complete_pending_buffer_done_cbs();
               if(BITMASK_PRESENT(&pThis->m_flags,OMX_COMPONENT_IDLE_PENDING))
               {
                 DEBUG_PRINT_LOW("\n OMX_COMPONENT_GENERATE_STOP_DONE Success");
@@ -754,7 +755,7 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
                 pThis->m_state = OMX_StateIdle;
                 DEBUG_PRINT_LOW("\n Move to Idle State");
                 pThis->m_cb.EventHandler(&pThis->m_cmp,pThis->m_app_data,
-                                       OMX_EventCmdComplete,OMX_CommandStateSet,
+                                         OMX_EventCmdComplete,OMX_CommandStateSet,
                                          OMX_StateIdle,NULL);
               }
             }
@@ -764,8 +765,24 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
 
         case OMX_COMPONENT_GENERATE_PORT_RECONFIG:
           DEBUG_PRINT_HIGH("\n Rxd OMX_COMPONENT_GENERATE_PORT_RECONFIG");
-          pThis->m_cb.EventHandler(&pThis->m_cmp, pThis->m_app_data, OMX_EventPortSettingsChanged,
-                            OMX_CORE_OUTPUT_PORT_INDEX, 0, NULL );
+          if (pThis->start_port_reconfig() != OMX_ErrorNone)
+              pThis->omx_report_error();
+          else
+          {
+            if (pThis->in_reconfig)
+              pThis->m_cb.EventHandler(&pThis->m_cmp, pThis->m_app_data,
+                OMX_EventPortSettingsChanged, OMX_CORE_OUTPUT_PORT_INDEX, 0, NULL );
+            if (pThis->drv_ctx.interlace != VDEC_InterlaceFrameProgressive)
+              pThis->m_cb.EventHandler(&pThis->m_cmp, pThis->m_app_data,
+                (OMX_EVENTTYPE)OMX_EventIndexsettingChanged,
+                pThis->drv_ctx.interlace, 0, NULL );
+          }
+        break;
+
+        case OMX_COMPONENT_GENERATE_EOS_DONE:
+          DEBUG_PRINT_HIGH("\n Rxd OMX_COMPONENT_GENERATE_EOS_DONE");
+          pThis->m_cb.EventHandler(&pThis->m_cmp, pThis->m_app_data, OMX_EventBufferFlag,
+                            OMX_CORE_OUTPUT_PORT_INDEX, OMX_BUFFERFLAG_EOS, NULL );
         break;
 
         case OMX_COMPONENT_GENERATE_HARDWARE_ERROR:
@@ -777,8 +794,9 @@ void omx_vdec::process_event_cb(void *ctxt, unsigned char id)
         }
       }
     pthread_mutex_lock(&pThis->m_lock);
-    qsize = pThis->m_cmd_q.m_size + pThis->m_ftb_q.m_size +\
-            pThis->m_etb_q.m_size;
+    qsize = pThis->m_cmd_q.m_size;
+    if (pThis->m_state != OMX_StatePause)
+        qsize += (pThis->m_ftb_q.m_size + pThis->m_etb_q.m_size);
     pthread_mutex_unlock(&pThis->m_lock);
   }
   while(qsize>0);
@@ -814,7 +832,6 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
   int fds[2];
   int r;
    bool is_fluid = false;
-
   if (!m_device_file_ptr) {
     int bytes_read = 0,count = 0;
     unsigned min_size;
@@ -836,54 +853,36 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
   }
 
   DEBUG_PRINT_HIGH("\n omx_vdec::component_init(): Start of New Playback");
-  driver_context.video_driver_fd = open ("/dev/msm_vidc_dec",\
+  drv_ctx.video_driver_fd = open ("/dev/msm_vidc_dec",\
                       O_RDWR|O_NONBLOCK);
 
   DEBUG_PRINT_HIGH("\n omx_vdec::component_init(): Open returned fd %d",
-                   driver_context.video_driver_fd);
+                   drv_ctx.video_driver_fd);
 
-  if(driver_context.video_driver_fd == 0){
-    driver_context.video_driver_fd = open ("/dev/msm_vidc_dec",\
+  if(drv_ctx.video_driver_fd == 0){
+    drv_ctx.video_driver_fd = open ("/dev/msm_vidc_dec",\
                       O_RDWR|O_NONBLOCK);
   }
 
-  if(driver_context.video_driver_fd < 0)
+  if(drv_ctx.video_driver_fd < 0)
   {
     DEBUG_PRINT_ERROR("Omx_vdec::Comp Init Returning failure\n");
     return OMX_ErrorInsufficientResources;
   }
-
-#ifndef MULTI_DEC_INST
-  unsigned int instance_count = 0;
-  if (!is_fluid) {
-    ioctl_msg.out = &instance_count;
-    if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_GET_NUMBER_INSTANCES,
-               (void*)&ioctl_msg) < 0){
-        DEBUG_PRINT_ERROR("\n Instance Query Failed");
-        return OMX_ErrorInsufficientResources;
-    }
-    if (instance_count > 1) {
-      close(driver_context.video_driver_fd);
-      DEBUG_PRINT_ERROR("\n Reject Second instance of Decoder");
-      driver_context.video_driver_fd = -1;
-      return OMX_ErrorInsufficientResources;
-    }
-  }
-#endif
 
 #ifdef OUTPUT_BUFFER_LOG
   outputBufferFile1 = fopen (outputfilename, "ab");
 #endif
 
   // Copy the role information which provides the decoder kind
-  strncpy(driver_context.kind,role,128);
+  strncpy(drv_ctx.kind,role,128);
 
-  if(!strncmp(driver_context.kind,"OMX.qcom.video.decoder.mpeg4",\
+  if(!strncmp(drv_ctx.kind,"OMX.qcom.video.decoder.mpeg4",\
       OMX_MAX_STRINGNAME_SIZE))
   {
      strncpy((char *)m_cRole, "video_decoder.mpeg4",\
      OMX_MAX_STRINGNAME_SIZE);
-     driver_context.decoder_format = VDEC_CODECTYPE_MPEG4;
+     drv_ctx.decoder_format = VDEC_CODECTYPE_MPEG4;
      eCompressionFormat = OMX_VIDEO_CodingMPEG4;
      /*Initialize Start Code for MPEG4*/
      codec_type_parse = CODEC_TYPE_MPEG4;
@@ -892,12 +891,12 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
     strcat(inputfilename, "m4v");
 #endif
   }
-  else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.h263",\
+  else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.h263",\
          OMX_MAX_STRINGNAME_SIZE))
   {
      strncpy((char *)m_cRole, "video_decoder.h263",OMX_MAX_STRINGNAME_SIZE);
      DEBUG_PRINT_LOW("\n H263 Decoder selected");
-     driver_context.decoder_format = VDEC_CODECTYPE_H263;
+     drv_ctx.decoder_format = VDEC_CODECTYPE_H263;
      eCompressionFormat = OMX_VIDEO_CodingH263;
      codec_type_parse = CODEC_TYPE_H263;
      m_frame_parser.init_start_codes (codec_type_parse);
@@ -905,21 +904,33 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
     strcat(inputfilename, "263");
 #endif
   }
-  else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.divx",\
+  else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.divx",\
          OMX_MAX_STRINGNAME_SIZE))
   {
      strncpy((char *)m_cRole, "video_decoder.divx",OMX_MAX_STRINGNAME_SIZE);
      DEBUG_PRINT_LOW ("\n DIVX Decoder selected");
-     driver_context.decoder_format = VDEC_CODECTYPE_DIVX_5;
+     drv_ctx.decoder_format = VDEC_CODECTYPE_DIVX_5;
      eCompressionFormat = (OMX_VIDEO_CODINGTYPE)QOMX_VIDEO_CodingDivx;
      codec_type_parse = CODEC_TYPE_DIVX;
      m_frame_parser.init_start_codes (codec_type_parse);
   }
-  else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.avc",\
+#ifdef MAX_RES_1080P
+  else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.divx311",\
+         OMX_MAX_STRINGNAME_SIZE))
+  {
+     strncpy((char *)m_cRole, "video_decoder.divx",OMX_MAX_STRINGNAME_SIZE);
+     DEBUG_PRINT_LOW ("\n DIVX 311 Decoder selected");
+     drv_ctx.decoder_format = VDEC_CODECTYPE_DIVX_3;
+     eCompressionFormat = (OMX_VIDEO_CODINGTYPE)QOMX_VIDEO_CodingDivx;
+     codec_type_parse = CODEC_TYPE_DIVX;
+     m_frame_parser.init_start_codes (codec_type_parse);
+  }
+#endif
+  else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.avc",\
          OMX_MAX_STRINGNAME_SIZE))
   {
     strncpy((char *)m_cRole, "video_decoder.avc",OMX_MAX_STRINGNAME_SIZE);
-    driver_context.decoder_format = VDEC_CODECTYPE_H264;
+    drv_ctx.decoder_format = VDEC_CODECTYPE_H264;
     eCompressionFormat = OMX_VIDEO_CodingAVC;
     codec_type_parse = CODEC_TYPE_H264;
     m_frame_parser.init_start_codes (codec_type_parse);
@@ -928,11 +939,23 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
     strcat(inputfilename, "264");
 #endif
   }
-  else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.vc1",\
+  else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.vc1",\
          OMX_MAX_STRINGNAME_SIZE))
   {
     strncpy((char *)m_cRole, "video_decoder.vc1",OMX_MAX_STRINGNAME_SIZE);
-    driver_context.decoder_format = VDEC_CODECTYPE_VC1;
+    drv_ctx.decoder_format = VDEC_CODECTYPE_VC1;
+    eCompressionFormat = OMX_VIDEO_CodingWMV;
+    codec_type_parse = CODEC_TYPE_VC1;
+    m_frame_parser.init_start_codes (codec_type_parse);
+#ifdef INPUT_BUFFER_LOG
+    strcat(inputfilename, "vc1");
+#endif
+  }
+  else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.wmv",\
+         OMX_MAX_STRINGNAME_SIZE))
+  {
+    strncpy((char *)m_cRole, "video_decoder.vc1",OMX_MAX_STRINGNAME_SIZE);
+    drv_ctx.decoder_format = VDEC_CODECTYPE_VC1_RCV;
     eCompressionFormat = OMX_VIDEO_CodingWMV;
     codec_type_parse = CODEC_TYPE_VC1;
     m_frame_parser.init_start_codes (codec_type_parse);
@@ -951,7 +974,7 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
   if (eRet == OMX_ErrorNone)
   {
 #ifdef MAX_RES_720P
-    driver_context.output_format = VDEC_YUV_FORMAT_NV12;
+    drv_ctx.output_format = VDEC_YUV_FORMAT_NV12;
     if  (is_fluid) {
 
          FILE * pFile;
@@ -967,22 +990,22 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
 
          if(disable_overlay == '1') {
              DEBUG_PRINT_HIGH(" vdec : TILE format \n");
-             driver_context.output_format = VDEC_YUV_FORMAT_TILE_4x2;
+             drv_ctx.output_format = VDEC_YUV_FORMAT_TILE_4x2;
          } else {
              DEBUG_PRINT_HIGH("  vdec : NV 12 format \n");
-             driver_context.output_format = VDEC_YUV_FORMAT_NV12;
+             drv_ctx.output_format = VDEC_YUV_FORMAT_NV12;
          }
       }
 #endif
 #ifdef MAX_RES_1080P
-    driver_context.output_format = VDEC_YUV_FORMAT_TILE_4x2;
+    drv_ctx.output_format = VDEC_YUV_FORMAT_TILE_4x2;
 #endif
     /*Initialize Decoder with codec type and resolution*/
-    ioctl_msg.in = &driver_context.decoder_format;
+    ioctl_msg.in = &drv_ctx.decoder_format;
     ioctl_msg.out = NULL;
 
     if ( (eRet == OMX_ErrorNone) &&
-         ioctl (driver_context.video_driver_fd,VDEC_IOCTL_SET_CODEC,
+         ioctl (drv_ctx.video_driver_fd,VDEC_IOCTL_SET_CODEC,
                 (void*)&ioctl_msg) < 0)
 
     {
@@ -991,11 +1014,11 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
     }
 
     /*Set the output format*/
-    ioctl_msg.in = &driver_context.output_format;
+    ioctl_msg.in = &drv_ctx.output_format;
     ioctl_msg.out = NULL;
 
     if ( (eRet == OMX_ErrorNone) &&
-         ioctl (driver_context.video_driver_fd,VDEC_IOCTL_SET_OUTPUT_FORMAT,
+         ioctl (drv_ctx.video_driver_fd,VDEC_IOCTL_SET_OUTPUT_FORMAT,
            (void*)&ioctl_msg) < 0)
     {
       DEBUG_PRINT_ERROR("\n Set output format failed");
@@ -1003,23 +1026,23 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
     }
 
 #ifdef MAX_RES_720P
-    driver_context.video_resoultion.frame_height = 720;
-    driver_context.video_resoultion.frame_width = 1280;
-    driver_context.video_resoultion.stride = 1280;
-    driver_context.video_resoultion.scan_lines = 720;
+    drv_ctx.video_resolution.frame_height =
+        drv_ctx.video_resolution.scan_lines = 720;
+    drv_ctx.video_resolution.frame_width =
+        drv_ctx.video_resolution.stride = 1280;
 #endif
 #ifdef MAX_RES_1080P
-    driver_context.video_resoultion.frame_height = 1088;
-    driver_context.video_resoultion.frame_width = 1920;
-    driver_context.video_resoultion.stride = 1920;
-    driver_context.video_resoultion.scan_lines = 1088;
+    drv_ctx.video_resolution.frame_height =
+        drv_ctx.video_resolution.scan_lines = 1088;
+    drv_ctx.video_resolution.frame_width =
+        drv_ctx.video_resolution.stride = 1920;
 #endif
 
-    ioctl_msg.in = &driver_context.video_resoultion;
+    ioctl_msg.in = &drv_ctx.video_resolution;
     ioctl_msg.out = NULL;
 
     if ( (eRet == OMX_ErrorNone) &&
-        ioctl (driver_context.video_driver_fd,VDEC_IOCTL_SET_PICRES,
+        ioctl (drv_ctx.video_driver_fd,VDEC_IOCTL_SET_PICRES,
            (void*)&ioctl_msg) < 0)
     {
       DEBUG_PRINT_ERROR("\n Set Resolution failed");
@@ -1027,81 +1050,44 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
     }
 
     /*Get the Buffer requirements for input and output ports*/
-    driver_context.input_buffer.buffer_type = VDEC_BUFFER_TYPE_INPUT;
-    ioctl_msg.in = NULL;
-    ioctl_msg.out = &driver_context.input_buffer;
+    drv_ctx.ip_buf.buffer_type = VDEC_BUFFER_TYPE_INPUT;
+    drv_ctx.op_buf.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
+    drv_ctx.interlace = VDEC_InterlaceFrameProgressive;
+    drv_ctx.picture_order = VDEC_ORDER_DISPLAY;
 
-    if ( (eRet == OMX_ErrorNone) &&
-         ioctl (driver_context.video_driver_fd,VDEC_IOCTL_GET_BUFFER_REQ,
-           (void*)&ioctl_msg) < 0)
-    {
-      DEBUG_PRINT_ERROR("\n Requesting for input buffer requirements failed");
-      eRet = OMX_ErrorInsufficientResources;
-    }
+    if (eRet == OMX_ErrorNone)
+        eRet = get_buffer_req(&drv_ctx.ip_buf);
 
-    m_inp_buf_count = driver_context.input_buffer.actualcount;
-    buffer_size = driver_context.input_buffer.buffer_size;
-    alignment = driver_context.input_buffer.alignment;
-    m_inp_buf_size = ((buffer_size + alignment -1 ) & (~(alignment -1)));
-    m_inp_buf_count_min = driver_context.input_buffer.mincount;
+    if (eRet == OMX_ErrorNone)
+        eRet = get_buffer_req(&drv_ctx.op_buf, true);
 
-    /*Get the Buffer requirements for input and output ports*/
-    driver_context.input_buffer.buffer_type = VDEC_BUFFER_TYPE_INPUT;
-    ioctl_msg.in = &driver_context.input_buffer;
-    ioctl_msg.out = NULL;
-
-    m_inp_buf_count = driver_context.input_buffer.actualcount =
-     driver_context.input_buffer.mincount + 3;
-
-    if ( (eRet == OMX_ErrorNone) &&
-         ioctl (driver_context.video_driver_fd,VDEC_IOCTL_SET_BUFFER_REQ,
-           (void*)&ioctl_msg) < 0)
-    {
-      DEBUG_PRINT_ERROR("\n Set input buffer requirements failed");
-      eRet = OMX_ErrorInsufficientResources;
-    }
-
-
-    driver_context.output_buffer.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
-    ioctl_msg.in = NULL;
-    ioctl_msg.out = &driver_context.output_buffer;
-
-    if ((eRet == OMX_ErrorNone) &&
-        ioctl (driver_context.video_driver_fd,VDEC_IOCTL_GET_BUFFER_REQ,
-           (void*)&ioctl_msg) < 0)
-    {
-      DEBUG_PRINT_ERROR("\n Requesting for output buffer requirements failed");
-      eRet = OMX_ErrorInsufficientResources;
-    }
-
-    m_out_buf_count = driver_context.output_buffer.actualcount;
-    m_out_buf_count_min = driver_context.output_buffer.mincount;
-
-    alignment = driver_context.output_buffer.alignment;
-    buffer_size = driver_context.output_buffer.buffer_size;
-    m_out_buf_size = ((buffer_size + alignment - 1) & (~(alignment -1)));
-#ifdef MAX_RES_720P
-    scan_lines = m_crop_dy = m_height = 720;
-    stride = m_crop_dx = m_width = 1280;
-#endif
-#ifdef MAX_RES_1080P
-    scan_lines = m_crop_dy = m_height = 1088;
-    stride = m_crop_dx = m_width = 1920;
-#endif
-    m_port_height             = m_height;
-    m_port_width              = m_width;
     m_state                   = OMX_StateLoaded;
 
-    if (m_frame_parser.mutils == NULL)
+    if (drv_ctx.decoder_format == VDEC_CODECTYPE_H264)
     {
-       m_frame_parser.mutils = new H264_Utils();
+      if (m_frame_parser.mutils == NULL)
+      {
+         m_frame_parser.mutils = new H264_Utils();
 
-       if (m_frame_parser.mutils == NULL)
-       {
-          DEBUG_PRINT_ERROR("\n parser utils Allocation failed ");
-          eRet = OMX_ErrorInsufficientResources;
-       }
-       m_frame_parser.mutils->initialize_frame_checking_environment();
+         if (m_frame_parser.mutils == NULL)
+         {
+            DEBUG_PRINT_ERROR("\n parser utils Allocation failed ");
+            eRet = OMX_ErrorInsufficientResources;
+         }
+
+         h264_scratch.nAllocLen = drv_ctx.ip_buf.buffer_size;
+         h264_scratch.pBuffer = (OMX_U8 *)malloc (drv_ctx.ip_buf.buffer_size);
+         h264_scratch.nFilledLen = 0;
+         h264_scratch.nOffset = 0;
+
+         if (h264_scratch.pBuffer == NULL)
+         {
+           DEBUG_PRINT_ERROR("\n h264_scratch.pBuffer Allocation failed ");
+           return OMX_ErrorInsufficientResources;
+         }
+         m_frame_parser.mutils->initialize_frame_checking_environment();
+         m_frame_parser.mutils->allocate_rbsp_buffer (drv_ctx.ip_buf.buffer_size);
+      }
     }
 
     if(pipe(fds))
@@ -1149,11 +1135,11 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
   {
     DEBUG_PRINT_ERROR("\n Component Init Failed");
     DEBUG_PRINT_HIGH("\n Calling VDEC_IOCTL_STOP_NEXT_MSG");
-    (void)ioctl(driver_context.video_driver_fd, VDEC_IOCTL_STOP_NEXT_MSG,
+    (void)ioctl(drv_ctx.video_driver_fd, VDEC_IOCTL_STOP_NEXT_MSG,
         NULL);
     DEBUG_PRINT_HIGH("\n Calling close() on Video Driver");
-    close (driver_context.video_driver_fd);
-    driver_context.video_driver_fd = -1;
+    close (drv_ctx.video_driver_fd);
+    drv_ctx.video_driver_fd = -1;
   }
   else
   {
@@ -1259,7 +1245,7 @@ OMX_ERRORTYPE  omx_vdec::send_command_proxy(OMX_IN OMX_HANDLETYPE hComp,
 {
   OMX_ERRORTYPE eRet = OMX_ErrorNone;
   OMX_STATETYPE eState = (OMX_STATETYPE) param1;
-  int bFlag = 1,sem_posted = 0;;
+  int bFlag = 1,sem_posted = 0;
 
   DEBUG_PRINT_LOW("\n send_command_proxy(): cmd = %d", cmd);
   DEBUG_PRINT_HIGH("\n send_command_proxy(): Current State %d, Expected State %d",
@@ -1365,7 +1351,7 @@ OMX_ERRORTYPE  omx_vdec::send_command_proxy(OMX_IN OMX_HANDLETYPE hComp,
         DEBUG_PRINT_LOW("send_command_proxy(): Idle-->Executing\n");
         BITMASK_SET(&m_flags, OMX_COMPONENT_EXECUTE_PENDING);
         bFlag = 0;
-        if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_CMD_START,
+        if (ioctl (drv_ctx.video_driver_fd,VDEC_IOCTL_CMD_START,
                     NULL) < 0)
         {
           DEBUG_PRINT_ERROR("\n VDEC_IOCTL_CMD_START FAILED");
@@ -1393,7 +1379,7 @@ OMX_ERRORTYPE  omx_vdec::send_command_proxy(OMX_IN OMX_HANDLETYPE hComp,
        else if(eState == OMX_StatePause)
       {
          /*To pause the Video core we need to start the driver*/
-         if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_CMD_START,
+         if (ioctl (drv_ctx.video_driver_fd,VDEC_IOCTL_CMD_START,
                     NULL) < 0)
          {
            DEBUG_PRINT_ERROR("\n VDEC_IOCTL_CMD_START FAILED");
@@ -1403,7 +1389,7 @@ OMX_ERRORTYPE  omx_vdec::send_command_proxy(OMX_IN OMX_HANDLETYPE hComp,
          else
          {
            BITMASK_SET(&m_flags,OMX_COMPONENT_PAUSE_PENDING);
-           DEBUG_PRINT_LOW("send_command_proxy(): Idle-->Executing\n");
+           DEBUG_PRINT_LOW("send_command_proxy(): Idle-->Pause\n");
            bFlag = 0;
          }
       }
@@ -1447,7 +1433,7 @@ OMX_ERRORTYPE  omx_vdec::send_command_proxy(OMX_IN OMX_HANDLETYPE hComp,
        else if(eState == OMX_StatePause)
        {
          DEBUG_PRINT_LOW("\n PAUSE Command Issued");
-         if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_CMD_PAUSE,
+         if (ioctl (drv_ctx.video_driver_fd,VDEC_IOCTL_CMD_PAUSE,
                     NULL) < 0)
          {
            DEBUG_PRINT_ERROR("\n Error In Pause State");
@@ -1508,7 +1494,7 @@ OMX_ERRORTYPE  omx_vdec::send_command_proxy(OMX_IN OMX_HANDLETYPE hComp,
       if(eState == OMX_StateExecuting)
       {
         DEBUG_PRINT_LOW("\n Pause --> Executing \n");
-        if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_CMD_RESUME,
+        if (ioctl (drv_ctx.video_driver_fd,VDEC_IOCTL_CMD_RESUME,
                    NULL) < 0)
         {
           DEBUG_PRINT_ERROR("\n VDEC_IOCTL_CMD_RESUME failed");
@@ -1650,13 +1636,12 @@ OMX_ERRORTYPE  omx_vdec::send_command_proxy(OMX_IN OMX_HANDLETYPE hComp,
   {
     DEBUG_PRINT_HIGH("\n send_command_proxy(): OMX_CommandFlush issued"
         "with param1: %d", param1);
-    if(0 == param1 || OMX_ALL == param1)
+    if(OMX_CORE_INPUT_PORT_INDEX == param1 || OMX_ALL == param1)
     {
       BITMASK_SET(&m_flags, OMX_COMPONENT_INPUT_FLUSH_PENDING);
     }
-    if(1 == param1 || OMX_ALL == param1)
+    if(OMX_CORE_OUTPUT_PORT_INDEX == param1 || OMX_ALL == param1)
     {
-      //generate output flush event only.
       BITMASK_SET(&m_flags, OMX_COMPONENT_OUTPUT_FLUSH_PENDING);
     }
     if (!sem_posted){
@@ -1735,8 +1720,8 @@ OMX_ERRORTYPE  omx_vdec::send_command_proxy(OMX_IN OMX_HANDLETYPE hComp,
                  sem_posted = 1;
                  sem_post (&m_cmd_lock);
                }
-                execute_omx_flush(OMX_CORE_INPUT_PORT_INDEX);
-               }
+               execute_omx_flush(OMX_CORE_INPUT_PORT_INDEX);
+             }
 
              // Skip the event notification
              bFlag = 0;
@@ -1757,7 +1742,7 @@ OMX_ERRORTYPE  omx_vdec::send_command_proxy(OMX_IN OMX_HANDLETYPE hComp,
             BITMASK_SET(&m_flags, OMX_COMPONENT_OUTPUT_DISABLE_PENDING);
             if(m_state == OMX_StatePause ||m_state == OMX_StateExecuting)
             {
-              if(!sem_posted)
+              if (!sem_posted)
               {
                 sem_posted = 1;
                 sem_post (&m_cmd_lock);
@@ -1803,38 +1788,31 @@ RETURN VALUE
 ========================================================================== */
 bool omx_vdec::execute_omx_flush(OMX_U32 flushType)
 {
-  struct vdec_ioctl_msg ioctl_msg = {NULL,NULL};
-  enum vdec_bufferflush flush_dir = VDEC_FLUSH_TYPE_ALL;
+  struct vdec_ioctl_msg ioctl_msg = {NULL, NULL};
+  enum vdec_bufferflush flush_dir;
   bool bRet = false;
-
-  if(flushType == 0 || flushType == OMX_ALL)
+  switch (flushType)
   {
-    input_flush_progress = true;
-    //flush input only
-    bRet = execute_input_flush(flushType);
+    case OMX_CORE_INPUT_PORT_INDEX:
+      input_flush_progress = true;
+      flush_dir = VDEC_FLUSH_TYPE_INPUT;
+    break;
+    case OMX_CORE_OUTPUT_PORT_INDEX:
+      output_flush_progress = true;
+      flush_dir = VDEC_FLUSH_TYPE_OUTPUT;
+    break;
+    default:
+      input_flush_progress = true;
+      output_flush_progress = true;
+      flush_dir = VDEC_FLUSH_TYPE_ALL;
   }
-  if(flushType == 1 || flushType == OMX_ALL)
+  ioctl_msg.in = &flush_dir;
+  ioctl_msg.out = NULL;
+  if (ioctl(drv_ctx.video_driver_fd, VDEC_IOCTL_CMD_FLUSH, &ioctl_msg) < 0)
   {
-    //flush output only
-    output_flush_progress = true;
-    bRet = execute_output_flush(flushType);
-    valid_prev_ts = false;
+    DEBUG_PRINT_ERROR("\n Flush Port (%d) Failed ", (int)flush_dir);
+    bRet = false;
   }
-
-  if(flushType == OMX_ALL)
-  {
-    /*Check if there are buffers with the Driver*/
-    DEBUG_PRINT_LOW("\n Flush ALL ioctl issued");
-    ioctl_msg.in = &flush_dir;
-    ioctl_msg.out = NULL;
-
-    if (ioctl(driver_context.video_driver_fd,VDEC_IOCTL_CMD_FLUSH,&ioctl_msg) < 0)
-    {
-      DEBUG_PRINT_ERROR("\n Flush ALL Failed ");
-      return false;
-    }
-  }
-
   return bRet;
 }
 /*=========================================================================
@@ -1849,10 +1827,8 @@ PARAMETERS
 RETURN VALUE
   true/false
 ==========================================================================*/
-bool omx_vdec::execute_output_flush(OMX_U32 flushType)
+bool omx_vdec::execute_output_flush()
 {
-  struct vdec_ioctl_msg ioctl_msg = {NULL,NULL};
-  enum vdec_bufferflush flush_dir = VDEC_FLUSH_TYPE_OUTPUT;
   unsigned      p1 = 0; // Parameter - 1
   unsigned      p2 = 0; // Parameter - 2
   unsigned      ident = 0;
@@ -1866,10 +1842,9 @@ bool omx_vdec::execute_output_flush(OMX_U32 flushType)
     DEBUG_PRINT_LOW("\n Buffer queue size %d pending buf cnt %d",
                        m_ftb_q.m_size,pending_output_buffers);
     m_ftb_q.pop_entry(&p1,&p2,&ident);
-
+    DEBUG_PRINT_LOW("\n ID(%x) P1(%x) P2(%x)", ident, p1, p2);
     if(ident == OMX_COMPONENT_GENERATE_FTB )
     {
-      DEBUG_PRINT_LOW("\n Inside Flush Buffer OMX_COMPONENT_GENERATE_FTB");
       pending_output_buffers++;
       fill_buffer_done(&m_cmp,(OMX_BUFFERHEADERTYPE *)p2);
     }
@@ -1879,23 +1854,13 @@ bool omx_vdec::execute_output_flush(OMX_U32 flushType)
     }
   }
   pthread_mutex_unlock(&m_lock);
-
-  DEBUG_PRINT_LOW("\n output buffers count = %d",pending_output_buffers);
-
-  if(flushType == 1)
+  output_flush_progress = false;
+  if (arbitrary_bytes)
   {
-    /*Check if there are buffers with the Driver*/
-    DEBUG_PRINT_LOW("\n ioctl command flush for output");
-    ioctl_msg.in = &flush_dir;
-    ioctl_msg.out = NULL;
-
-    if (ioctl(driver_context.video_driver_fd,VDEC_IOCTL_CMD_FLUSH,&ioctl_msg) < 0)
-    {
-      DEBUG_PRINT_ERROR("\n output flush failed");
-      return false;
-    }
+    prev_ts = LLONG_MAX;
+    rst_prev_ts = true;
   }
-
+  DEBUG_PRINT_HIGH("\n OMX flush o/p Port complete PenBuf(%d)", pending_output_buffers);
   return bRet;
 }
 /*=========================================================================
@@ -1910,10 +1875,8 @@ PARAMETERS
 RETURN VALUE
   true/false
 ==========================================================================*/
-bool omx_vdec::execute_input_flush(OMX_U32 flushType)
+bool omx_vdec::execute_input_flush()
 {
-  struct vdec_ioctl_msg ioctl_msg = {NULL,NULL};
-  enum vdec_bufferflush flush_dir = VDEC_FLUSH_TYPE_INPUT;
   unsigned       i =0;
   unsigned      p1 = 0; // Parameter - 1
   unsigned      p2 = 0; // Parameter - 2
@@ -1983,24 +1946,14 @@ bool omx_vdec::execute_input_flush(OMX_U32 flushType)
     }
     m_frame_parser.flush();
   }
-
   pthread_mutex_unlock(&m_lock);
-  DEBUG_PRINT_LOW("\n Value of pending input buffers %d \n",pending_input_buffers);
-
-  if(flushType == 0)
+  input_flush_progress = false;
+  if (!arbitrary_bytes)
   {
-    /*Check if there are buffers with the Driver*/
-    DEBUG_PRINT_LOW("\n Input Flush ioctl issued");
-    ioctl_msg.in = &flush_dir;
-    ioctl_msg.out = NULL;
-
-    if (ioctl(driver_context.video_driver_fd,VDEC_IOCTL_CMD_FLUSH,&ioctl_msg) < 0)
-    {
-      DEBUG_PRINT_ERROR("\n Input Flush Failed ");
-      return false;
-    }
+    prev_ts = LLONG_MAX;
+    rst_prev_ts = true;
   }
-
+  DEBUG_PRINT_HIGH("\n OMX flush i/p Port complete PenBuf(%d)", pending_input_buffers);
   return bRet;
 }
 
@@ -2029,16 +1982,14 @@ bool omx_vdec::post_event(unsigned int p1,
 
   pthread_mutex_lock(&m_lock);
 
-  if( id == OMX_COMPONENT_GENERATE_FTB || \
-      (id == OMX_COMPONENT_GENERATE_FBD)||
-      (id == OMX_COMPONENT_GENERATE_EVENT_OUTPUT_FLUSH))
+  if (id == OMX_COMPONENT_GENERATE_FTB ||
+      id == OMX_COMPONENT_GENERATE_FBD)
   {
     m_ftb_q.insert_entry(p1,p2,id);
   }
-  else if((id == OMX_COMPONENT_GENERATE_ETB) \
-          || (id == OMX_COMPONENT_GENERATE_EBD)||
-          (id == OMX_COMPONENT_GENERATE_ETB_ARBITRARY)||
-          (id == OMX_COMPONENT_GENERATE_EVENT_INPUT_FLUSH))
+  else if (id == OMX_COMPONENT_GENERATE_ETB ||
+           id == OMX_COMPONENT_GENERATE_EBD ||
+           id == OMX_COMPONENT_GENERATE_ETB_ARBITRARY)
   {
     m_etb_q.insert_entry(p1,p2,id);
   }
@@ -2055,6 +2006,151 @@ bool omx_vdec::post_event(unsigned int p1,
 
   return bRet;
 }
+#ifdef MAX_RES_720P
+OMX_ERRORTYPE omx_vdec::get_supported_profile_level_for_720p(OMX_VIDEO_PARAM_PROFILELEVELTYPE *profileLevelType)
+{
+  OMX_ERRORTYPE eRet = OMX_ErrorNone;
+  if(!profileLevelType)
+    return OMX_ErrorBadParameter;
+
+  if(profileLevelType->nPortIndex == 0) {
+    if (!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.avc",OMX_MAX_STRINGNAME_SIZE))
+    {
+      if (profileLevelType->nProfileIndex == 0)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_AVCProfileBaseline;
+        profileLevelType->eLevel   = OMX_VIDEO_AVCLevel31;
+
+      }
+      else if (profileLevelType->nProfileIndex == 1)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_AVCProfileMain;
+        profileLevelType->eLevel   = OMX_VIDEO_AVCLevel31;
+      }
+      else if(profileLevelType->nProfileIndex == 2)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_AVCProfileHigh;
+        profileLevelType->eLevel   = OMX_VIDEO_AVCLevel31;
+      }
+      else
+      {
+        DEBUG_PRINT_LOW("get_parameter: OMX_IndexParamVideoProfileLevelQuerySupported nProfileIndex ret NoMore %d\n",
+            profileLevelType->nProfileIndex);
+        eRet = OMX_ErrorNoMore;
+      }
+    } else if((!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.h263",OMX_MAX_STRINGNAME_SIZE)))
+    {
+      if (profileLevelType->nProfileIndex == 0)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_H263ProfileBaseline;
+        profileLevelType->eLevel   = OMX_VIDEO_H263Level70;
+      }
+      else
+      {
+        DEBUG_PRINT_ERROR("get_parameter: OMX_IndexParamVideoProfileLevelQuerySupported nProfileIndex ret NoMore %d\n", profileLevelType->nProfileIndex);
+        eRet = OMX_ErrorNoMore;
+      }
+    }
+    else if (!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.mpeg4",OMX_MAX_STRINGNAME_SIZE))
+    {
+      if (profileLevelType->nProfileIndex == 0)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_MPEG4ProfileSimple;
+        profileLevelType->eLevel   = OMX_VIDEO_MPEG4Level5;
+      }
+      else if(profileLevelType->nProfileIndex == 1)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_MPEG4ProfileAdvancedSimple;
+        profileLevelType->eLevel   = OMX_VIDEO_MPEG4Level5;
+      }
+      else
+      {
+        DEBUG_PRINT_ERROR("get_parameter: OMX_IndexParamVideoProfileLevelQuerySupported nProfileIndex ret NoMore %d\n", profileLevelType->nProfileIndex);
+        eRet = OMX_ErrorNoMore;
+      }
+    }
+  }
+  else
+  {
+    DEBUG_PRINT_ERROR("get_parameter: OMX_IndexParamVideoProfileLevelQuerySupported should be queries on Input port only %d\n", profileLevelType->nPortIndex);
+    eRet = OMX_ErrorBadPortIndex;
+  }
+  return eRet;
+}
+#endif
+#ifdef MAX_RES_1080P
+OMX_ERRORTYPE omx_vdec::get_supported_profile_level_for_1080p(OMX_VIDEO_PARAM_PROFILELEVELTYPE *profileLevelType)
+{
+  OMX_ERRORTYPE eRet = OMX_ErrorNone;
+  if(!profileLevelType)
+    return OMX_ErrorBadParameter;
+
+  if(profileLevelType->nPortIndex == 0) {
+    if (!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.avc",OMX_MAX_STRINGNAME_SIZE))
+    {
+      if (profileLevelType->nProfileIndex == 0)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_AVCProfileBaseline;
+        profileLevelType->eLevel   = OMX_VIDEO_AVCLevel4;
+
+      }
+      else if (profileLevelType->nProfileIndex == 1)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_AVCProfileMain;
+        profileLevelType->eLevel   = OMX_VIDEO_AVCLevel4;
+      }
+      else if(profileLevelType->nProfileIndex == 2)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_AVCProfileHigh;
+        profileLevelType->eLevel   = OMX_VIDEO_AVCLevel4;
+      }
+      else
+      {
+        DEBUG_PRINT_LOW("get_parameter: OMX_IndexParamVideoProfileLevelQuerySupported nProfileIndex ret NoMore %d\n",
+            profileLevelType->nProfileIndex);
+        eRet = OMX_ErrorNoMore;
+      }
+    }
+    else if((!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.h263",OMX_MAX_STRINGNAME_SIZE)))
+    {
+      if (profileLevelType->nProfileIndex == 0)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_H263ProfileBaseline;
+        profileLevelType->eLevel   = OMX_VIDEO_H263Level70;
+      }
+      else
+      {
+        DEBUG_PRINT_ERROR("get_parameter: OMX_IndexParamVideoProfileLevelQuerySupported nProfileIndex ret NoMore %d\n", profileLevelType->nProfileIndex);
+        eRet = OMX_ErrorNoMore;
+      }
+    }
+    else if (!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.mpeg4",OMX_MAX_STRINGNAME_SIZE))
+    {
+      if (profileLevelType->nProfileIndex == 0)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_MPEG4ProfileSimple;
+        profileLevelType->eLevel   = OMX_VIDEO_MPEG4Level5;
+      }
+      else if(profileLevelType->nProfileIndex == 1)
+      {
+        profileLevelType->eProfile = OMX_VIDEO_MPEG4ProfileAdvancedSimple;
+        profileLevelType->eLevel   = OMX_VIDEO_MPEG4Level5;
+      }
+      else
+      {
+        DEBUG_PRINT_ERROR("get_parameter: OMX_IndexParamVideoProfileLevelQuerySupported nProfileIndex ret NoMore %d\n", profileLevelType->nProfileIndex);
+        eRet = OMX_ErrorNoMore;
+      }
+    }
+  }
+  else
+  {
+    DEBUG_PRINT_ERROR("get_parameter: OMX_IndexParamVideoProfileLevelQuerySupported should be queries on Input port only %d\n", profileLevelType->nPortIndex);
+    eRet = OMX_ErrorBadPortIndex;
+  }
+  return eRet;
+}
+#endif
 
 /* ======================================================================
 FUNCTION
@@ -2075,9 +2171,6 @@ OMX_ERRORTYPE  omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE     hComp,
                                            OMX_INOUT OMX_PTR     paramData)
 {
     OMX_ERRORTYPE eRet = OMX_ErrorNone;
-    struct vdec_ioctl_msg ioctl_msg = {NULL, NULL};
-    unsigned int alignment = 0, buffer_size = 0;
-    unsigned int height=0,width = 0;
 
     DEBUG_PRINT_LOW("get_parameter: \n");
     if(m_state == OMX_StateInvalid)
@@ -2096,26 +2189,22 @@ OMX_ERRORTYPE  omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE     hComp,
     {
       OMX_PARAM_PORTDEFINITIONTYPE *portDefn;
       portDefn = (OMX_PARAM_PORTDEFINITIONTYPE *) paramData;
-
       DEBUG_PRINT_LOW("get_parameter: OMX_IndexParamPortDefinition\n");
-
-        portDefn->nVersion.nVersion = OMX_SPEC_VERSION;
-        portDefn->nSize = sizeof(portDefn);
-        portDefn->eDomain    = OMX_PortDomainVideo;
-        portDefn->format.video.nFrameHeight =  m_crop_dy;
-        portDefn->format.video.nFrameWidth  =  m_crop_dx;
-        portDefn->format.video.nStride = m_width;
-        portDefn->format.video.nSliceHeight = m_height;
-        portDefn->format.video.xFramerate = frame_rate;
-
+      portDefn->nVersion.nVersion = OMX_SPEC_VERSION;
+      portDefn->nSize = sizeof(portDefn);
+      portDefn->eDomain    = OMX_PortDomainVideo;
+      portDefn->format.video.nFrameHeight =  drv_ctx.video_resolution.frame_height;
+      portDefn->format.video.nFrameWidth  =  drv_ctx.video_resolution.frame_width;
+      portDefn->format.video.nStride = drv_ctx.video_resolution.stride;
+      portDefn->format.video.nSliceHeight = drv_ctx.video_resolution.scan_lines;
+      portDefn->format.video.xFramerate = drv_ctx.frame_rate.fps_numerator /
+                                          drv_ctx.frame_rate.fps_denominator;
       if (0 == portDefn->nPortIndex)
       {
         portDefn->eDir =  OMX_DirInput;
-        /*Actual count is based on input buffer count*/
-        portDefn->nBufferCountActual = m_inp_buf_count;
-        /*Set the Min count*/
-        portDefn->nBufferCountMin    = m_inp_buf_count_min;
-        portDefn->nBufferSize        = m_inp_buf_size;
+        portDefn->nBufferCountActual = drv_ctx.ip_buf.actualcount;
+        portDefn->nBufferCountMin    = drv_ctx.ip_buf.mincount;
+        portDefn->nBufferSize        = drv_ctx.ip_buf.buffer_size;
         portDefn->format.video.eColorFormat = OMX_COLOR_FormatUnused;
         portDefn->format.video.eCompressionFormat = eCompressionFormat;
         portDefn->bEnabled   = m_inp_bEnabled;
@@ -2123,49 +2212,35 @@ OMX_ERRORTYPE  omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE     hComp,
       }
       else if (1 == portDefn->nPortIndex)
       {
-        driver_context.output_buffer.buffer_type =
-                                                VDEC_BUFFER_TYPE_OUTPUT;
-        ioctl_msg.in = NULL;
-        ioctl_msg.out = &driver_context.output_buffer;
-
-        if (ioctl (driver_context.video_driver_fd,
-                  VDEC_IOCTL_GET_BUFFER_REQ,(void*)&ioctl_msg) < 0)
-        {
-           DEBUG_PRINT_ERROR("\n Request output buffer requirements failed");
-           return OMX_ErrorUnsupportedSetting;
-        }
-
-        m_out_buf_count = driver_context.output_buffer.actualcount;
-        m_out_buf_count_min = driver_context.output_buffer.mincount;
-
-        alignment = driver_context.output_buffer.alignment;
-        buffer_size = driver_context.output_buffer.buffer_size;
-        m_out_buf_size = (buffer_size + alignment) & (~alignment);
-
         portDefn->eDir =  OMX_DirOutput;
-        portDefn->nBufferCountActual = m_out_buf_count;
-        portDefn->nBufferCountMin    = m_out_buf_count_min;
-        portDefn->nBufferSize = m_out_buf_size;
+        if (in_reconfig)
+        {
+          portDefn->nBufferCountActual = op_buf_rcnfg.actualcount;
+          portDefn->nBufferCountMin    = op_buf_rcnfg.mincount;
+          portDefn->nBufferSize        = op_buf_rcnfg.buffer_size;
+        }
+        else
+        {
+          portDefn->nBufferCountActual = drv_ctx.op_buf.actualcount;
+          portDefn->nBufferCountMin    = drv_ctx.op_buf.mincount;
+          portDefn->nBufferSize        = drv_ctx.op_buf.buffer_size;
+        }
+        portDefn->format.video.eCompressionFormat = OMX_VIDEO_CodingUnused;
         portDefn->bEnabled   = m_out_bEnabled;
         portDefn->bPopulated = m_out_bPopulated;
-        height = driver_context.video_resoultion.frame_height;
-        width = driver_context.video_resoultion.frame_width;
-
-        portDefn->format.video.nFrameHeight =  height;
-        portDefn->format.video.nFrameWidth  =  width;
-        portDefn->format.video.nStride      = stride;
-        portDefn->format.video.nSliceHeight = scan_lines;
-        DEBUG_PRINT_LOW("\n Get Param Slice Height %d Slice Width %d",
-                           scan_lines,stride);
-        //TODO: Need to add color format
-        portDefn->format.video.eColorFormat = m_color_format;
-        portDefn->format.video.eCompressionFormat = OMX_VIDEO_CodingUnused;
-        DEBUG_PRINT_LOW("\n Output Actual %d Output Min %d",
-                           portDefn->nBufferCountActual,portDefn->nBufferCountMin);
+        if (drv_ctx.output_format == VDEC_YUV_FORMAT_NV12)
+          portDefn->format.video.eColorFormat = OMX_COLOR_FormatYUV420SemiPlanar;
+        else if (drv_ctx.output_format == VDEC_YUV_FORMAT_TILE_4x2)
+          portDefn->format.video.eColorFormat = (OMX_COLOR_FORMATTYPE)
+            QOMX_COLOR_FormatYUV420PackedSemiPlanar64x32Tile2m8ka;
+        else
+        {
+          DEBUG_PRINT_ERROR("ERROR: Color format unknown: %x\n", drv_ctx.output_format);
+        }
       }
       else
       {
-        portDefn->eDir =  OMX_DirMax;
+        portDefn->eDir = OMX_DirMax;
         DEBUG_PRINT_LOW(" get_parameter: Bad Port idx %d",
                  (int)portDefn->nPortIndex);
         eRet = OMX_ErrorBadPortIndex;
@@ -2213,21 +2288,15 @@ OMX_ERRORTYPE  omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE     hComp,
         portFmt->eCompressionFormat =  OMX_VIDEO_CodingUnused;
 #ifdef MAX_RES_720P
         if (0 == portFmt->nIndex)
-        {
           portFmt->eColorFormat = OMX_COLOR_FormatYUV420SemiPlanar;
-        }
         else if(1 == portFmt->nIndex)
-        {
           portFmt->eColorFormat = (OMX_COLOR_FORMATTYPE)
             QOMX_COLOR_FormatYUV420PackedSemiPlanar64x32Tile2m8ka;
-        }
 #endif
 #ifdef MAX_RES_1080P
         if(0 == portFmt->nIndex)
-        {
           portFmt->eColorFormat = (OMX_COLOR_FORMATTYPE)
             QOMX_COLOR_FormatYUV420PackedSemiPlanar64x32Tile2m8ka;
-        }
 #endif
         else
         {
@@ -2339,6 +2408,20 @@ OMX_ERRORTYPE  omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE     hComp,
                         paramIndex);
             break;
         }
+    case OMX_IndexParamVideoProfileLevelQuerySupported:
+        {
+          DEBUG_PRINT_LOW("get_parameter: OMX_IndexParamVideoProfileLevelQuerySupported %08x\n", paramIndex);
+          OMX_VIDEO_PARAM_PROFILELEVELTYPE *profileLevelType =
+            (OMX_VIDEO_PARAM_PROFILELEVELTYPE *)paramData;
+#ifdef MAX_RES_720P
+          eRet = get_supported_profile_level_for_720p(profileLevelType);
+#endif
+#ifdef MAX_RES_1080P
+          eRet = get_supported_profile_level_for_1080p(profileLevelType);
+#endif
+          break;
+        }
+
     default:
     {
       DEBUG_PRINT_ERROR("get_parameter: unknown param %08x\n", paramIndex);
@@ -2347,10 +2430,13 @@ OMX_ERRORTYPE  omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE     hComp,
 
   }
 
-  DEBUG_PRINT_LOW("\n get_parameter returning Height %d , Width %d \n",
-              m_height, m_width);
-  return eRet;
+  DEBUG_PRINT_LOW("\n get_parameter returning WxH(%d x %d) SxSH(%d x %d)\n",
+      drv_ctx.video_resolution.frame_width,
+      drv_ctx.video_resolution.frame_height,
+      drv_ctx.video_resolution.stride,
+      drv_ctx.video_resolution.scan_lines);
 
+  return eRet;
 }
 
 /* ======================================================================
@@ -2392,10 +2478,6 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
     {
       OMX_PARAM_PORTDEFINITIONTYPE *portDefn;
       portDefn = (OMX_PARAM_PORTDEFINITIONTYPE *) paramData;
-
-      /*set_parameter can be called in loaded state
-      or disabled port */
-
       /* When the component is in Loaded state and IDLE Pending*/
       if(((m_state == OMX_StateLoaded)&&
           !BITMASK_PRESENT(&m_flags,OMX_COMPONENT_IDLE_PENDING))
@@ -2414,152 +2496,98 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
              (int)portDefn->format.video.nFrameHeight,
              (int)portDefn->format.video.nFrameWidth);
 
-      eRet = omx_vdec_validate_port_param(portDefn->format.video.nFrameHeight,
-                                          portDefn->format.video.nFrameWidth);
-      if(eRet != OMX_ErrorNone)
-      {
-         return OMX_ErrorUnsupportedSetting;
-      }
-
-      if(portDefn->format.video.xFramerate &&
+      if(portDefn->format.video.xFramerate > 0 &&
          portDefn->format.video.xFramerate <= MAX_SUPPORTED_FPS)
       {
-          frame_rate = portDefn->format.video.xFramerate;
-          frame_interval = 1e6/frame_rate;
-          DEBUG_PRINT_HIGH("\n[OMX_VDEC] frame_rate[%u] frame_interval[%u]",
-            frame_rate, frame_interval);
+          // Frame rate only should be set if this is a "known value" or to
+          // activate ts prediction logic (arbitrary mode only) sending input
+          // timestamps with max value (LLONG_MAX).
+          DEBUG_PRINT_HIGH("set_parameter: frame rate set by omx client : %d",
+                           portDefn->format.video.xFramerate);
+          drv_ctx.frame_rate.fps_numerator = portDefn->format.video.xFramerate;
+          drv_ctx.frame_rate.fps_denominator = 1;
+          frm_int = drv_ctx.frame_rate.fps_denominator * 1e6 /
+                    drv_ctx.frame_rate.fps_numerator;
+          frm_int_top = (drv_ctx.frame_rate.fps_numerator <= 5)? 1e6 :
+                        1e6  / (drv_ctx.frame_rate.fps_numerator - 5);
+          frm_int_bot = 1e6  / (drv_ctx.frame_rate.fps_numerator + 5);
+          ioctl_msg.in = &drv_ctx.frame_rate;
+          if (ioctl (drv_ctx.video_driver_fd, VDEC_IOCTL_SET_FRAME_RATE,
+                     (void*)&ioctl_msg) < 0)
+          {
+            DEBUG_PRINT_ERROR("Setting frame rate failed");
+            return OMX_ErrorUnsupportedSetting;
+          }
+          DEBUG_PRINT_LOW("set_parameter: frm_int(%u) fint_bot(%u) fint_top(%u) fps(%.2f)",
+                           frm_int, frm_int_bot, frm_int_top,
+                           drv_ctx.frame_rate.fps_numerator /
+                           (float)drv_ctx.frame_rate.fps_denominator);
       }
 
       if(OMX_DirOutput == portDefn->eDir)
       {
-          if ( portDefn->nBufferCountActual < m_out_buf_count_min ||
-               portDefn->nBufferSize !=  m_out_buf_size
-              )
+          DEBUG_PRINT_LOW("set_parameter: OMX_IndexParamPortDefinition OP port\n");
+          m_display_id = portDefn->format.video.pNativeWindow;
+          if ( portDefn->nBufferCountActual >= drv_ctx.op_buf.mincount &&
+               portDefn->nBufferSize ==  drv_ctx.op_buf.buffer_size )
           {
-              return OMX_ErrorBadParameter;
+              drv_ctx.op_buf.actualcount = portDefn->nBufferCountActual;
+              eRet = set_buffer_req(&drv_ctx.op_buf);
           }
-          driver_context.output_buffer.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
-          ioctl_msg.in = NULL;
-          ioctl_msg.out = &driver_context.output_buffer;
-
-          if (ioctl (driver_context.video_driver_fd,
-                     VDEC_IOCTL_GET_BUFFER_REQ,(void*)&ioctl_msg) < 0)
+          else
           {
-              DEBUG_PRINT_ERROR("\n Request output buffer requirements failed");
-              return OMX_ErrorUnsupportedSetting;
+              DEBUG_PRINT_ERROR("ERROR: OP Requirements(#%d: %u) Requested(#%d: %u)\n",
+                drv_ctx.op_buf.mincount, drv_ctx.op_buf.buffer_size,
+                portDefn->nBufferCountActual, portDefn->nBufferSize);
+              eRet = OMX_ErrorBadParameter;
           }
-          driver_context.output_buffer.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
-          driver_context.output_buffer.actualcount =
-                                                portDefn->nBufferCountActual;
-          ioctl_msg.in = &driver_context.output_buffer;
-          ioctl_msg.out = NULL;
-
-          if (ioctl (driver_context.video_driver_fd,
-                     VDEC_IOCTL_SET_BUFFER_REQ,(void*)&ioctl_msg) < 0)
-          {
-              DEBUG_PRINT_ERROR("\n Request output buffer requirements failed");
-              return OMX_ErrorUnsupportedSetting;
-          }
-          m_out_buf_count = portDefn->nBufferCountActual;
-
-        DEBUG_PRINT_LOW("set_parameter:OMX_IndexParamPortDefinition output port\n");
       }
       else if(OMX_DirInput == portDefn->eDir)
       {
-         if(m_height != portDefn->format.video.nFrameHeight ||
-            m_width  != portDefn->format.video.nFrameWidth)
+         DEBUG_PRINT_LOW("set_parameter: OMX_IndexParamPortDefinition IP port\n");
+         if(drv_ctx.video_resolution.frame_height !=
+               portDefn->format.video.nFrameHeight ||
+             drv_ctx.video_resolution.frame_width  !=
+               portDefn->format.video.nFrameWidth)
          {
-           DEBUG_PRINT_LOW("set_parameter ip port: stride %d\n",
-                       (int)portDefn->format.video.nStride);
-           // set the HxW only if non-zero
-           if((portDefn->format.video.nFrameHeight != 0x0)
-              && (portDefn->format.video.nFrameWidth != 0x0))
-           {
-               m_crop_x = m_crop_y = 0;
-               m_crop_dy = m_port_height = m_height =
+             DEBUG_PRINT_LOW("\n SetParam IP: WxH(%d x %d)\n",
+                           portDefn->format.video.nFrameWidth,
+                           portDefn->format.video.nFrameHeight);
+             if (portDefn->format.video.nFrameHeight != 0x0 &&
+                 portDefn->format.video.nFrameWidth != 0x0)
+             {
+               drv_ctx.video_resolution.frame_height =
+                 drv_ctx.video_resolution.scan_lines =
                  portDefn->format.video.nFrameHeight;
-               m_crop_dx = m_port_width = m_width  =
+               drv_ctx.video_resolution.frame_width =
+                 drv_ctx.video_resolution.stride =
                  portDefn->format.video.nFrameWidth;
-               scan_lines = portDefn->format.video.nSliceHeight;
-               stride = portDefn->format.video.nStride;
-               DEBUG_PRINT_LOW("\n SetParam with new H %d and W %d\n",
-                           m_height, m_width );
-               driver_context.video_resoultion.frame_height = m_height;
-               driver_context.video_resoultion.frame_width = m_width;
-               driver_context.video_resoultion.stride = stride;
-               driver_context.video_resoultion.scan_lines = scan_lines;
-               ioctl_msg.in = &driver_context.video_resoultion;
+               ioctl_msg.in = &drv_ctx.video_resolution;
                ioctl_msg.out = NULL;
-
-               if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_SET_PICRES,
-                          (void*)&ioctl_msg) < 0)
+               if (ioctl (drv_ctx.video_driver_fd, VDEC_IOCTL_SET_PICRES,
+                            (void*)&ioctl_msg) < 0)
                {
                    DEBUG_PRINT_ERROR("\n Set Resolution failed");
-                   return OMX_ErrorUnsupportedSetting;
+                   eRet = OMX_ErrorUnsupportedSetting;
                }
-               driver_context.output_buffer.buffer_type =
-                                                        VDEC_BUFFER_TYPE_OUTPUT;
-               ioctl_msg.in = NULL;
-               ioctl_msg.out = &driver_context.output_buffer;
-
-               if (ioctl (driver_context.video_driver_fd,
-                          VDEC_IOCTL_GET_BUFFER_REQ,(void*)&ioctl_msg) < 0)
-               {
-                   DEBUG_PRINT_ERROR("\n Request output buffer requirements failed");
-                   return OMX_ErrorUnsupportedSetting;
-               }
-
-               m_out_buf_count = driver_context.output_buffer.actualcount;
-               m_out_buf_count_min = driver_context.output_buffer.mincount;
-
-               alignment = driver_context.output_buffer.alignment;
-               buffer_size = driver_context.output_buffer.buffer_size;
-               m_out_buf_size = (buffer_size + alignment) & (~alignment);
-           }
-        }
-        else
-        {
-            /*
-              If actual buffer count is greater than the Min buffer
-              count,change the actual count.
-              m_inp_buf_count is initialized to OMX_CORE_NUM_INPUT_BUFFERS
-              in the constructor
-            */
-            if ( portDefn->nBufferCountActual < m_inp_buf_count_min ||
-                 portDefn->nBufferSize !=  m_inp_buf_size
-                )
-            {
-                return OMX_ErrorBadParameter;
-            }
-               /*Get the Buffer requirements for input and output ports*/
-               driver_context.input_buffer.buffer_type = VDEC_BUFFER_TYPE_INPUT;
-               ioctl_msg.in = NULL;
-               ioctl_msg.out = &driver_context.input_buffer;
-
-               if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_GET_BUFFER_REQ,
-                          (void*)&ioctl_msg) < 0)
-               {
-                   DEBUG_PRINT_ERROR("\n Request input buffer requirements failed");
-                   return OMX_ErrorUnsupportedSetting;
-               }
-
-               driver_context.input_buffer.buffer_type = VDEC_BUFFER_TYPE_INPUT;
-               driver_context.input_buffer.actualcount =
-                 portDefn->nBufferCountActual;
-               ioctl_msg.in = &driver_context.input_buffer;
-               ioctl_msg.out = NULL;
-
-               if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_SET_BUFFER_REQ,
-                          (void*)&ioctl_msg) < 0)
-               {
-                   DEBUG_PRINT_ERROR("\n Request input buffer requirements failed");
-                   return OMX_ErrorUnsupportedSetting;
-               }
-
-            m_inp_buf_count = portDefn->nBufferCountActual;
-          DEBUG_PRINT_LOW("\n set_parameter: Image Dimensions same  \n");
-        }
-
+               else
+                   eRet = get_buffer_req(&drv_ctx.op_buf, true);
+             }
+         }
+         else if (portDefn->nBufferCountActual >= drv_ctx.ip_buf.mincount
+                  && portDefn->nBufferSize == drv_ctx.ip_buf.buffer_size)
+         {
+             drv_ctx.ip_buf.actualcount = portDefn->nBufferCountActual;
+             drv_ctx.ip_buf.buffer_size = portDefn->nBufferSize;
+             eRet = set_buffer_req(&drv_ctx.ip_buf);
+         }
+         else
+         {
+             DEBUG_PRINT_ERROR("ERROR: IP Requirements(#%d: %u) Requested(#%d: %u)\n",
+               drv_ctx.ip_buf.mincount, drv_ctx.ip_buf.buffer_size,
+               portDefn->nBufferCountActual, portDefn->nBufferSize);
+             eRet = OMX_ErrorBadParameter;
+         }
       }
       else if (portDefn->eDir ==  OMX_DirMax)
       {
@@ -2569,8 +2597,6 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
       }
     }
     break;
-
-
     case OMX_IndexParamVideoPortFormat:
     {
       OMX_VIDEO_PARAM_PORTFORMATTYPE *portFmt =
@@ -2580,55 +2606,29 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
 
       if(1 == portFmt->nPortIndex)
       {
+         enum vdec_output_fromat op_format;
          if(portFmt->eColorFormat == OMX_COLOR_FormatYUV420SemiPlanar)
-         {
-           driver_context.output_format = VDEC_YUV_FORMAT_NV12;
-         }
+           op_format = VDEC_YUV_FORMAT_NV12;
          else if(portFmt->eColorFormat ==
            QOMX_COLOR_FormatYUV420PackedSemiPlanar64x32Tile2m8ka)
-         {
-           driver_context.output_format = VDEC_YUV_FORMAT_TILE_4x2;
-         }
+           op_format = VDEC_YUV_FORMAT_TILE_4x2;
          else
-         {
            eRet = OMX_ErrorBadParameter;
-         }
 
-         if(eRet == OMX_ErrorNone)
+         if(eRet == OMX_ErrorNone && drv_ctx.output_format != op_format)
          {
            /*Set the output format*/
-           ioctl_msg.in = &driver_context.output_format;
+           drv_ctx.output_format = op_format;
+           ioctl_msg.in = &drv_ctx.output_format;
            ioctl_msg.out = NULL;
-
-           if (ioctl(driver_context.video_driver_fd, VDEC_IOCTL_SET_OUTPUT_FORMAT,
+           if (ioctl(drv_ctx.video_driver_fd, VDEC_IOCTL_SET_OUTPUT_FORMAT,
                  (void*)&ioctl_msg) < 0)
            {
              DEBUG_PRINT_ERROR("\n Set output format failed");
              eRet = OMX_ErrorUnsupportedSetting;
            }
            else
-           {
-             m_color_format = portFmt->eColorFormat;
-             driver_context.output_buffer.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
-             ioctl_msg.in = NULL;
-             ioctl_msg.out = &driver_context.output_buffer;
-
-             if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_GET_BUFFER_REQ,
-                    (void*)&ioctl_msg) < 0)
-             {
-               DEBUG_PRINT_ERROR("\n Requesting for output buffer requirements failed");
-               eRet = OMX_ErrorInsufficientResources;
-             }
-             else
-             {
-               m_out_buf_count = driver_context.output_buffer.actualcount;
-               m_out_buf_count_min = driver_context.output_buffer.mincount;
-
-               alignment = driver_context.output_buffer.alignment;
-               buffer_size = driver_context.output_buffer.buffer_size;
-               m_out_buf_size = ((buffer_size + alignment - 1) & (~(alignment -1)));
-             }
-           }
+             eRet = get_buffer_req(&drv_ctx.op_buf, true);
          }
        }
     }
@@ -2681,7 +2681,7 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
              return OMX_ErrorIncorrectStateOperation;
           }
 
-          if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.avc",OMX_MAX_STRINGNAME_SIZE))
+          if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.avc",OMX_MAX_STRINGNAME_SIZE))
           {
               if(!strncmp((char*)comp_role->cRole,"video_decoder.avc",OMX_MAX_STRINGNAME_SIZE))
               {
@@ -2693,7 +2693,7 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
                   eRet =OMX_ErrorUnsupportedSetting;
               }
           }
-          else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.mpeg4",OMX_MAX_STRINGNAME_SIZE))
+          else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.mpeg4",OMX_MAX_STRINGNAME_SIZE))
           {
               if(!strncmp((const char*)comp_role->cRole,"video_decoder.mpeg4",OMX_MAX_STRINGNAME_SIZE))
               {
@@ -2705,7 +2705,7 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
                   eRet = OMX_ErrorUnsupportedSetting;
               }
           }
-          else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.h263",OMX_MAX_STRINGNAME_SIZE))
+          else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.h263",OMX_MAX_STRINGNAME_SIZE))
           {
               if(!strncmp((const char*)comp_role->cRole,"video_decoder.h263",OMX_MAX_STRINGNAME_SIZE))
               {
@@ -2717,7 +2717,13 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
                   eRet =OMX_ErrorUnsupportedSetting;
               }
           }
-          else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.divx",OMX_MAX_STRINGNAME_SIZE))
+#ifdef MAX_RES_1080P
+          else if((!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.divx",OMX_MAX_STRINGNAME_SIZE)) ||
+                  (!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.divx311",OMX_MAX_STRINGNAME_SIZE))
+                  )
+#else
+          else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.divx",OMX_MAX_STRINGNAME_SIZE))
+#endif
           {
               if(!strncmp((const char*)comp_role->cRole,"video_decoder.divx",OMX_MAX_STRINGNAME_SIZE))
               {
@@ -2729,7 +2735,9 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
                   eRet =OMX_ErrorUnsupportedSetting;
               }
           }
-          else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.vc1",OMX_MAX_STRINGNAME_SIZE))
+          else if ( (!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.vc1",OMX_MAX_STRINGNAME_SIZE)) ||
+                    (!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.wmv",OMX_MAX_STRINGNAME_SIZE))
+                    )
           {
               if(!strncmp((const char*)comp_role->cRole,"video_decoder.vc1",OMX_MAX_STRINGNAME_SIZE))
               {
@@ -2743,7 +2751,7 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
           }
           else
           {
-               DEBUG_PRINT_ERROR("Setparameter: unknown param %s\n", driver_context.kind);
+               DEBUG_PRINT_ERROR("Setparameter: unknown param %s\n", drv_ctx.kind);
                eRet = OMX_ErrorInvalidComponentName;
           }
           break;
@@ -2802,7 +2810,35 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
                     paramIndex);
               break;
           }
-
+#ifdef MAX_RES_720P
+      case OMX_QcomIndexParamVideoDecoderPictureOrder:
+          {
+              QOMX_VIDEO_DECODER_PICTURE_ORDER *pictureOrder =
+                  (QOMX_VIDEO_DECODER_PICTURE_ORDER *)paramData;
+              enum vdec_output_order pic_order = VDEC_ORDER_DISPLAY;
+              DEBUG_PRINT_HIGH("set_parameter: OMX_QcomIndexParamVideoDecoderPictureOrder %d\n",
+                    pictureOrder->eOutputPictureOrder);
+              if (pictureOrder->eOutputPictureOrder == QOMX_VIDEO_DISPLAY_ORDER)
+                  pic_order = VDEC_ORDER_DISPLAY;
+              else if (pictureOrder->eOutputPictureOrder == QOMX_VIDEO_DECODE_ORDER)
+                  pic_order = VDEC_ORDER_DECODE;
+              else
+                  eRet = OMX_ErrorBadParameter;
+              if (eRet == OMX_ErrorNone && pic_order != drv_ctx.picture_order)
+              {
+                  drv_ctx.picture_order = pic_order;
+                  ioctl_msg.in = &drv_ctx.picture_order;
+                  ioctl_msg.out = NULL;
+                  if (ioctl(drv_ctx.video_driver_fd, VDEC_IOCTL_SET_PICTURE_ORDER,
+                      (void*)&ioctl_msg) < 0)
+                  {
+                      DEBUG_PRINT_ERROR("\n Set picture order failed");
+                      eRet = OMX_ErrorUnsupportedSetting;
+                  }
+              }
+              break;
+          }
+#endif
     default:
     {
       DEBUG_PRINT_ERROR("Setparameter: unknown param %d\n", paramIndex);
@@ -2883,7 +2919,7 @@ OMX_ERRORTYPE  omx_vdec::get_config(OMX_IN OMX_HANDLETYPE      hComp,
         QOMX_VIDEO_QUERY_DECODER_INSTANCES *decoderinstances =
           (QOMX_VIDEO_QUERY_DECODER_INSTANCES*)configData;
         ioctl_msg.out = (void*)&decoderinstances->nNumOfInstances;
-        (void)(ioctl(driver_context.video_driver_fd,
+        (void)(ioctl(drv_ctx.video_driver_fd,
                VDEC_IOCTL_GET_NUMBER_INSTANCES,&ioctl_msg));
     break;
     }
@@ -2936,7 +2972,7 @@ OMX_ERRORTYPE  omx_vdec::set_config(OMX_IN OMX_HANDLETYPE      hComp,
   {
     OMX_VENDOR_EXTRADATATYPE *config = (OMX_VENDOR_EXTRADATATYPE *) configData;
     DEBUG_PRINT_LOW("\n Index OMX_IndexVendorVideoExtraData called");
-    if (!strcmp(driver_context.kind, "OMX.qcom.video.decoder.avc"))
+    if (!strcmp(drv_ctx.kind, "OMX.qcom.video.decoder.avc"))
     {
       DEBUG_PRINT_LOW("\n Index OMX_IndexVendorVideoExtraData AVC");
       OMX_U32 extra_size;
@@ -2995,14 +3031,14 @@ OMX_ERRORTYPE  omx_vdec::set_config(OMX_IN OMX_HANDLETYPE      hComp,
         len = 0;
       }
     }
-    else if (!strcmp(driver_context.kind, "OMX.qcom.video.decoder.mpeg4"))
+    else if (!strcmp(drv_ctx.kind, "OMX.qcom.video.decoder.mpeg4"))
     {
       m_vendor_config.nPortIndex = config->nPortIndex;
       m_vendor_config.nDataSize = config->nDataSize;
       m_vendor_config.pData = (OMX_U8 *) malloc((config->nDataSize));
       memcpy(m_vendor_config.pData, config->pData,config->nDataSize);
     }
-    else if (!strcmp(driver_context.kind, "OMX.qcom.video.decoder.vc1"))
+    else if (!strcmp(drv_ctx.kind, "OMX.qcom.video.decoder.vc1"))
     {
         if(m_vendor_config.pData)
         {
@@ -3138,147 +3174,6 @@ OMX_ERRORTYPE  omx_vdec::component_tunnel_request(OMX_IN OMX_HANDLETYPE         
 
 /* ======================================================================
 FUNCTION
-  omx_vdec::UseInputBuffer
-
-DESCRIPTION
-  Helper function for Use buffer in the input pin
-
-PARAMETERS
-  None.
-
-RETURN VALUE
-  true/false
-
-========================================================================== */
-OMX_ERRORTYPE  omx_vdec::use_input_buffer(
-                         OMX_IN OMX_HANDLETYPE            hComp,
-                         OMX_INOUT OMX_BUFFERHEADERTYPE** bufferHdr,
-                         OMX_IN OMX_U32                   port,
-                         OMX_IN OMX_PTR                   appData,
-                         OMX_IN OMX_U32                   bytes,
-                         OMX_IN OMX_U8*                   buffer)
-{
-  OMX_ERRORTYPE eRet = OMX_ErrorNone;
-  struct vdec_setbuffer_cmd setbuffers;
-  OMX_BUFFERHEADERTYPE *input = NULL;
-  struct vdec_ioctl_msg ioctl_msg = {NULL,NULL};
-  unsigned   i = 0;
-  unsigned char *buf_addr = NULL;
-  int pmem_fd = -1;
-
-  if(bytes != m_inp_buf_size)
-  {
-    return OMX_ErrorBadParameter;
-  }
-
-  if(!m_inp_mem_ptr)
-  {
-    DEBUG_PRINT_HIGH("\n Use i/p buffer case - Header List allocation");
-    m_inp_mem_ptr = (OMX_BUFFERHEADERTYPE*) \
-    calloc( (sizeof(OMX_BUFFERHEADERTYPE)), m_inp_buf_count);
-
-    if (m_inp_mem_ptr == NULL)
-    {
-      return OMX_ErrorInsufficientResources;
-    }
-
-    driver_context.ptr_inputbuffer = (struct vdec_bufferpayload *) \
-    calloc ((sizeof (struct vdec_bufferpayload)),m_inp_buf_count);
-
-    if (driver_context.ptr_inputbuffer == NULL)
-    {
-      return OMX_ErrorInsufficientResources;
-    }
-
-    for (i=0; i < m_inp_buf_count; i++)
-    {
-      driver_context.ptr_inputbuffer [i].pmem_fd = -1;
-    }
-  }
-
-  for(i=0; i< m_inp_buf_count; i++)
-  {
-    if(BITMASK_ABSENT(&m_inp_bm_count,i))
-    {
-      break;
-    }
-  }
-
-  if(i < m_inp_buf_count)
-  {
-    pmem_fd = open (PMEM_DEVICE,O_RDWR);
-
-    if (pmem_fd < 0)
-    {
-      return OMX_ErrorInsufficientResources;
-    }
-
-    if(pmem_fd == 0)
-    {
-      pmem_fd = open (PMEM_DEVICE,O_RDWR);
-      if (pmem_fd < 0)
-      {
-        return OMX_ErrorInsufficientResources;
-      }
-    }
-
-    if(!align_pmem_buffers(pmem_fd, m_inp_buf_size,
-      driver_context.input_buffer.alignment))
-    {
-      DEBUG_PRINT_ERROR("\n align_pmem_buffers() failed");
-      close(pmem_fd);
-      return OMX_ErrorInsufficientResources;
-    }
-
-    buf_addr = (unsigned char *)mmap(NULL,m_inp_buf_size,PROT_READ|PROT_WRITE,
-                    MAP_SHARED,pmem_fd,0);
-
-    if (buf_addr == MAP_FAILED)
-    {
-      return OMX_ErrorInsufficientResources;
-    }
-
-    driver_context.ptr_inputbuffer [i].bufferaddr = buf_addr;
-    driver_context.ptr_inputbuffer [i].pmem_fd = pmem_fd;
-    driver_context.ptr_inputbuffer [i].mmaped_size = m_inp_buf_size;
-    driver_context.ptr_inputbuffer [i].offset = 0;
-    driver_context.ptr_inputbuffer [i].buffer_len = bytes;
-
-    setbuffers.buffer_type = VDEC_BUFFER_TYPE_INPUT;
-    memcpy (&setbuffers.buffer,&driver_context.ptr_inputbuffer [i],
-            sizeof (vdec_bufferpayload));
-    ioctl_msg.in  = &setbuffers;
-    ioctl_msg.out = NULL;
-
-    if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_SET_BUFFER,
-         &ioctl_msg) < 0)
-    {
-      return OMX_ErrorInsufficientResources;
-    }
-
-    *bufferHdr = (m_inp_mem_ptr + i);
-    input = *bufferHdr;
-    BITMASK_SET(&m_inp_bm_count,i);
-
-    input->pBuffer           = (OMX_U8 *)buf_addr;
-    input->nSize             = sizeof(OMX_BUFFERHEADERTYPE);
-    input->nVersion.nVersion = OMX_SPEC_VERSION;
-    input->nAllocLen         = m_inp_buf_size;
-    input->pAppPrivate       = NULL;
-    input->nInputPortIndex   = OMX_CORE_INPUT_PORT_INDEX;
-    input->pInputPortPrivate = (void *)&driver_context.ptr_inputbuffer [i];
-    input_use_buffer = true;
-  }
-  else
-  {
-    eRet = OMX_ErrorInsufficientResources;
-  }
-  return eRet;
-}
-
-
-/* ======================================================================
-FUNCTION
   omx_vdec::UseOutputBuffer
 
 DESCRIPTION
@@ -3302,203 +3197,111 @@ OMX_ERRORTYPE  omx_vdec::use_output_buffer(
   OMX_ERRORTYPE eRet = OMX_ErrorNone;
   OMX_BUFFERHEADERTYPE       *bufHdr= NULL; // buffer header
   unsigned                         i= 0; // Temporary counter
+  struct vdec_ioctl_msg ioctl_msg = {NULL,NULL};
+  struct vdec_setbuffer_cmd setbuffers;
 
-  if(!m_out_mem_ptr)
-  {
-    DEBUG_PRINT_HIGH("\n Use o/p buffer case - Header List allocation");
-    output_use_buffer = true;
-    int nBufHdrSize        = 0;
-    int nPlatformEntrySize = 0;
-    int nPlatformListSize  = 0;
-    int nPMEMInfoSize = 0;
-    OMX_QCOM_PLATFORM_PRIVATE_LIST      *pPlatformList;
-    OMX_QCOM_PLATFORM_PRIVATE_ENTRY     *pPlatformEntry;
-    OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *pPMEMInfo;
+  if (!m_out_mem_ptr) {
+    eRet = allocate_output_headers();
+  }
 
-    DEBUG_PRINT_LOW("Allocating First Output Buffer(%d)\n",m_out_buf_count);
-    nBufHdrSize        = m_out_buf_count * sizeof(OMX_BUFFERHEADERTYPE);
-
-    nPMEMInfoSize      = m_out_buf_count *
-                         sizeof(OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO);
-    nPlatformListSize  = m_out_buf_count *
-                         sizeof(OMX_QCOM_PLATFORM_PRIVATE_LIST);
-    nPlatformEntrySize = m_out_buf_count *
-                         sizeof(OMX_QCOM_PLATFORM_PRIVATE_ENTRY);
-
-    DEBUG_PRINT_LOW("TotalBufHdr %d BufHdrSize %d PMEM %d PL %d\n",nBufHdrSize,
-                         sizeof(OMX_BUFFERHEADERTYPE),
-                         nPMEMInfoSize,
-                         nPlatformListSize);
-    DEBUG_PRINT_LOW("PE %d bmSize %d \n",nPlatformEntrySize,
-                         m_out_bm_count);
-
-    /*
-     * Memory for output side involves the following:
-     * 1. Array of Buffer Headers
-     * 2. Platform specific information List
-     * 3. Platform specific Entry List
-     * 4. PMem Information entries
-     * 5. Bitmask array to hold the buffer allocation details
-     * In order to minimize the memory management entire allocation
-     * is done in one step.
-     */
-    m_out_mem_ptr = (OMX_BUFFERHEADERTYPE  *)calloc(nBufHdrSize,1);
-    // Alloc mem for platform specific info
-    char *pPtr=NULL;
-    pPtr = (char*) calloc(nPlatformListSize + nPlatformEntrySize +
-                                     nPMEMInfoSize,1);
-    driver_context.ptr_outputbuffer = (struct vdec_bufferpayload *) \
-      calloc (sizeof(struct vdec_bufferpayload),m_out_buf_count);
-    driver_context.ptr_respbuffer = (struct vdec_output_frameinfo  *)\
-      calloc (sizeof (struct vdec_output_frameinfo),m_out_buf_count);
-
-    if(m_out_mem_ptr && pPtr && driver_context.ptr_outputbuffer
-       && driver_context.ptr_respbuffer)
-    {
-      bufHdr          =  m_out_mem_ptr;
-      m_platform_list = (OMX_QCOM_PLATFORM_PRIVATE_LIST *)(pPtr);
-      m_platform_entry= (OMX_QCOM_PLATFORM_PRIVATE_ENTRY *)
-                        (((char *) m_platform_list)  + nPlatformListSize);
-      m_pmem_info     = (OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *)
-                        (((char *) m_platform_entry) + nPlatformEntrySize);
-      pPlatformList   = m_platform_list;
-      pPlatformEntry  = m_platform_entry;
-      pPMEMInfo       = m_pmem_info;
-
-      DEBUG_PRINT_LOW("Memory Allocation Succeeded for OUT port%p\n",m_out_mem_ptr);
-
-      // Settting the entire storage nicely
-      DEBUG_PRINT_LOW("bHdr %p OutMem %p PE %p\n",bufHdr, m_out_mem_ptr,pPlatformEntry);
-      DEBUG_PRINT_LOW(" Pmem Info = %p \n",pPMEMInfo);
-      for(i=0; i < m_out_buf_count ; i++)
+  if (eRet == OMX_ErrorNone) {
+    for(i=0; i< drv_ctx.op_buf.actualcount; i++) {
+      if(BITMASK_ABSENT(&m_out_bm_count,i))
       {
-        bufHdr->nSize              = sizeof(OMX_BUFFERHEADERTYPE);
-        bufHdr->nVersion.nVersion  = OMX_SPEC_VERSION;
-        // Set the values when we determine the right HxW param
-        bufHdr->nAllocLen          = bytes;
-        bufHdr->nFilledLen         = 0;
-        bufHdr->pAppPrivate        = appData;
-        bufHdr->nOutputPortIndex   = OMX_CORE_OUTPUT_PORT_INDEX;
-        // Platform specific PMEM Information
-        // Initialize the Platform Entry
-        //DEBUG_PRINT_LOW("Initializing the Platform Entry for %d\n",i);
-        pPlatformEntry->type       = OMX_QCOM_PLATFORM_PRIVATE_PMEM;
-        pPlatformEntry->entry      = pPMEMInfo;
-        // Initialize the Platform List
-        pPlatformList->nEntries    = 1;
-        pPlatformList->entryList   = pPlatformEntry;
-        // Keep pBuffer NULL till vdec is opened
-        bufHdr->pBuffer            = NULL;
-
-        pPMEMInfo->offset          =  0;
-        pPMEMInfo->pmem_fd = 0;
-        bufHdr->pPlatformPrivate = pPlatformList;
-
-        driver_context.ptr_outputbuffer[i].pmem_fd = -1;
-
-        /*Create a mapping between buffers*/
-        bufHdr->pOutputPortPrivate = &driver_context.ptr_respbuffer[i];
-        driver_context.ptr_respbuffer[i].client_data = (void *) \
-                                            &driver_context.ptr_outputbuffer[i];
-        // Move the buffer and buffer header pointers
-        bufHdr++;
-        pPMEMInfo++;
-        pPlatformEntry++;
-        pPlatformList++;
+        break;
       }
-    }
-    else
-    {
-      DEBUG_PRINT_ERROR("Output buf mem alloc failed[0x%x][0x%x]\n",\
-                                        m_out_mem_ptr, pPtr);
-      if(m_out_mem_ptr)
-      {
-        free(m_out_mem_ptr);
-        m_out_mem_ptr = NULL;
-      }
-      if(pPtr)
-      {
-        free(pPtr);
-        pPtr = NULL;
-      }
-      if(driver_context.ptr_outputbuffer)
-      {
-        free(driver_context.ptr_outputbuffer);
-        driver_context.ptr_outputbuffer = NULL;
-      }
-      if(driver_context.ptr_respbuffer)
-      {
-        free(driver_context.ptr_respbuffer);
-        driver_context.ptr_respbuffer = NULL;
-      }
-      eRet =  OMX_ErrorInsufficientResources;
     }
   }
 
-  for(i=0; i< m_out_buf_count; i++)
-  {
-    if(BITMASK_ABSENT(&m_out_bm_count,i))
-    {
-      break;
-    }
+  if(i >= drv_ctx.op_buf.actualcount) {
+    eRet = OMX_ErrorInsufficientResources;
   }
 
-  if (eRet == OMX_ErrorNone)
-  {
-    if(i < m_out_buf_count)
-    {
-      driver_context.ptr_outputbuffer[i].pmem_fd = \
-        open (PMEM_DEVICE,O_RDWR);
-
-      if (driver_context.ptr_outputbuffer[i].pmem_fd < 0)
-      {
-        return OMX_ErrorInsufficientResources;
-      }
-
-      if(driver_context.ptr_outputbuffer[i].pmem_fd == 0)
-      {
-        driver_context.ptr_outputbuffer[i].pmem_fd = \
+  if (eRet == OMX_ErrorNone) {
+    if (!ouput_egl_buffers) {
+        drv_ctx.ptr_outputbuffer[i].pmem_fd = \
           open (PMEM_DEVICE,O_RDWR);
 
-        if (driver_context.ptr_outputbuffer[i].pmem_fd < 0)
-        {
+        if (drv_ctx.ptr_outputbuffer[i].pmem_fd < 0) {
           return OMX_ErrorInsufficientResources;
         }
-      }
 
-      if(!align_pmem_buffers(driver_context.ptr_outputbuffer[i].pmem_fd,
-        m_out_buf_size, driver_context.output_buffer.alignment))
-      {
-        DEBUG_PRINT_ERROR("\n align_pmem_buffers() failed");
-        close(driver_context.ptr_outputbuffer[i].pmem_fd);
-        return OMX_ErrorInsufficientResources;
-      }
+        if(drv_ctx.ptr_outputbuffer[i].pmem_fd == 0)
+        {
+          drv_ctx.ptr_outputbuffer[i].pmem_fd = \
+            open (PMEM_DEVICE,O_RDWR);
+          if (drv_ctx.ptr_outputbuffer[i].pmem_fd < 0) {
+            return OMX_ErrorInsufficientResources;
+          }
+        }
 
-      driver_context.ptr_outputbuffer[i].bufferaddr =
-        (unsigned char *)mmap(NULL,m_out_buf_size,PROT_READ|PROT_WRITE,
-         MAP_SHARED,driver_context.ptr_outputbuffer[i].pmem_fd,0);
+        if(!align_pmem_buffers(drv_ctx.ptr_outputbuffer[i].pmem_fd,
+          drv_ctx.op_buf.buffer_size,
+          drv_ctx.op_buf.alignment))
+        {
+          DEBUG_PRINT_ERROR("\n align_pmem_buffers() failed");
+          close(drv_ctx.ptr_outputbuffer[i].pmem_fd);
+          return OMX_ErrorInsufficientResources;
+        }
 
-      if (driver_context.ptr_outputbuffer[i].bufferaddr == MAP_FAILED)
-      {
-        return OMX_ErrorInsufficientResources;
-      }
-      driver_context.ptr_outputbuffer[i].offset = 0;
-      m_pmem_info[i].offset = driver_context.ptr_outputbuffer[i].offset;
-      m_pmem_info[i].pmem_fd = driver_context.ptr_outputbuffer[i].pmem_fd;
+        drv_ctx.ptr_outputbuffer[i].bufferaddr =
+          (unsigned char *)mmap(NULL, drv_ctx.op_buf.buffer_size,
+          PROT_READ|PROT_WRITE, MAP_SHARED,
+          drv_ctx.ptr_outputbuffer[i].pmem_fd,0);
 
-      // found an empty buffer at i
-      *bufferHdr = (m_out_mem_ptr + i );
-      (*bufferHdr)->pBuffer = buffer;
-      (*bufferHdr)->pAppPrivate = appData;
-      BITMASK_SET(&m_out_bm_count,i);
+        if (drv_ctx.ptr_outputbuffer[i].bufferaddr == MAP_FAILED) {
+          return OMX_ErrorInsufficientResources;
+        }
+        drv_ctx.ptr_outputbuffer[i].offset = 0;
+     }
+     else {
+        if (!appData || !bytes || !buffer) {
+          DEBUG_PRINT_ERROR("\n Bad parameters for use buffer in EGL image case");
+          return OMX_ErrorBadParameter;
+        }
+
+        OMX_QCOM_PLATFORM_PRIVATE_LIST *pmem_list;
+        OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *pmem_info;
+        pmem_list = (OMX_QCOM_PLATFORM_PRIVATE_LIST*) appData;
+        if (!pmem_list->entryList || !pmem_list->entryList->entry ||
+            !pmem_list->nEntries ||
+            pmem_list->entryList->type != OMX_QCOM_PLATFORM_PRIVATE_PMEM) {
+          DEBUG_PRINT_ERROR("\n Pmem info not valid in use buffer");
+          return OMX_ErrorBadParameter;
+        }
+        pmem_info = (OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *)
+                    pmem_list->entryList->entry;
+        drv_ctx.ptr_outputbuffer[i].pmem_fd = pmem_info->pmem_fd;
+        drv_ctx.ptr_outputbuffer[i].offset = pmem_info->offset;
+        drv_ctx.ptr_outputbuffer[i].bufferaddr = buffer;
+        drv_ctx.ptr_outputbuffer[i].mmaped_size =
+        drv_ctx.ptr_outputbuffer[i].buffer_len = drv_ctx.op_buf.buffer_size;
     }
-    else
-    {
-      DEBUG_PRINT_ERROR("All the Output Buffers have been Allocated ; Returning Insufficient \n");
-      eRet = OMX_ErrorInsufficientResources;
-    }
+     m_pmem_info[i].offset = drv_ctx.ptr_outputbuffer[i].offset;
+     m_pmem_info[i].pmem_fd = drv_ctx.ptr_outputbuffer[i].pmem_fd;
+
+     setbuffers.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
+     memcpy (&setbuffers.buffer,&drv_ctx.ptr_outputbuffer[i],
+             sizeof (vdec_bufferpayload));
+     ioctl_msg.in  = &setbuffers;
+     ioctl_msg.out = NULL;
+
+     DEBUG_PRINT_LOW("\n Set the Output Buffer Idx: %d Addr: %x", i,
+                     drv_ctx.ptr_outputbuffer[i]);
+     if (ioctl (drv_ctx.video_driver_fd,VDEC_IOCTL_SET_BUFFER,
+          &ioctl_msg) < 0)
+     {
+       DEBUG_PRINT_ERROR("\n Set output buffer failed");
+       return OMX_ErrorInsufficientResources;
+     }
+     // found an empty buffer at i
+     *bufferHdr = (m_out_mem_ptr + i );
+     (*bufferHdr)->nAllocLen = drv_ctx.op_buf.buffer_size;
+     (*bufferHdr)->pBuffer = buffer;
+     (*bufferHdr)->pAppPrivate = appData;
+     BITMASK_SET(&m_out_bm_count,i);
+
   }
-
   return eRet;
 }
 
@@ -3524,54 +3327,46 @@ OMX_ERRORTYPE  omx_vdec::use_input_heap_buffers(
                          OMX_IN OMX_U32                   bytes,
                          OMX_IN OMX_U8*                   buffer)
 {
-   DEBUG_PRINT_LOW("Inside %s, %p\n", __FUNCTION__, buffer);
-   int i;
-   h264_scratch.nAllocLen = bytes;
-   h264_scratch.pBuffer = (OMX_U8 *)malloc (bytes);
-       h264_scratch.nFilledLen = 0;
-       h264_scratch.nOffset = 0;
-
-       if (h264_scratch.pBuffer == NULL)
-       {
-         DEBUG_PRINT_ERROR("\n h264_scratch.pBuffer Allocation failed ");
-         return OMX_ErrorInsufficientResources;
-       }
-
-          m_frame_parser.mutils->allocate_rbsp_buffer (bytes);
-
-     /*Find a Free index*/
-     for(i=0; i< m_inp_buf_count; i++)
-     {
-       if(BITMASK_ABSENT(&m_heap_inp_bm_count,i))
-       {
-         DEBUG_PRINT_LOW("\n Free Input Buffer Index %d",i);
-         break;
-       }
-     }
-   // Allocation of Input Buffer headers done only in AllocateBuffer or UseBuffer.
-   // Allocation of structures done only once
-      if(0 == m_in_alloc_cnt)
-      {
-         m_inp_heap_ptr = (OMX_BUFFERHEADERTYPE*) \
-                     calloc( (sizeof(OMX_BUFFERHEADERTYPE)), m_inp_buf_count);
-         if(NULL == m_inp_heap_ptr)
-         {
-            DEBUG_PRINT_ERROR("Insufficent memory", 0, 0, 0);
-            return OMX_ErrorInsufficientResources;
-         }
-           DEBUG_PRINT_HIGH("\nAllocated buffer header posting the event callback\n");
-   }
-
-      memset(&m_inp_heap_ptr[m_in_alloc_cnt], 0, sizeof(OMX_BUFFERHEADERTYPE));
-      m_inp_heap_ptr[m_in_alloc_cnt].pBuffer = buffer;
-      m_inp_heap_ptr[m_in_alloc_cnt].nAllocLen = bytes;
-      m_inp_heap_ptr[m_in_alloc_cnt].pAppPrivate = appData;
-      m_inp_heap_ptr[m_in_alloc_cnt].nInputPortIndex = (OMX_U32) OMX_DirInput;
-      m_inp_heap_ptr[m_in_alloc_cnt].nOutputPortIndex = (OMX_U32) OMX_DirMax;
-      *bufferHdr = &m_inp_heap_ptr[m_in_alloc_cnt];
-      m_in_alloc_cnt++;
-
-   return OMX_ErrorNone;
+  DEBUG_PRINT_LOW("Inside %s, %p\n", __FUNCTION__, buffer);
+  OMX_ERRORTYPE eRet = OMX_ErrorNone;
+  if(!m_inp_heap_ptr)
+    m_inp_heap_ptr = (OMX_BUFFERHEADERTYPE*)
+               calloc( (sizeof(OMX_BUFFERHEADERTYPE)),
+               drv_ctx.ip_buf.actualcount);
+  if(!m_phdr_pmem_ptr)
+    m_phdr_pmem_ptr = (OMX_BUFFERHEADERTYPE**)
+               calloc( (sizeof(OMX_BUFFERHEADERTYPE*)),
+               drv_ctx.ip_buf.actualcount);
+  if(!m_inp_heap_ptr || !m_phdr_pmem_ptr)
+  {
+    DEBUG_PRINT_ERROR("Insufficent memory");
+    eRet = OMX_ErrorInsufficientResources;
+  }
+  else if (m_in_alloc_cnt < drv_ctx.ip_buf.actualcount)
+  {
+    input_use_buffer = true;
+    memset(&m_inp_heap_ptr[m_in_alloc_cnt], 0, sizeof(OMX_BUFFERHEADERTYPE));
+    m_inp_heap_ptr[m_in_alloc_cnt].pBuffer = buffer;
+    m_inp_heap_ptr[m_in_alloc_cnt].nAllocLen = bytes;
+    m_inp_heap_ptr[m_in_alloc_cnt].pAppPrivate = appData;
+    m_inp_heap_ptr[m_in_alloc_cnt].nInputPortIndex = (OMX_U32) OMX_DirInput;
+    m_inp_heap_ptr[m_in_alloc_cnt].nOutputPortIndex = (OMX_U32) OMX_DirMax;
+    *bufferHdr = &m_inp_heap_ptr[m_in_alloc_cnt];
+    eRet = allocate_input_buffer(hComp, &m_phdr_pmem_ptr[m_in_alloc_cnt], port, appData, bytes);
+    DEBUG_PRINT_HIGH("\n Heap buffer(%p) Pmem buffer(%p)", *bufferHdr, m_phdr_pmem_ptr[m_in_alloc_cnt]);
+    if (!m_input_free_q.insert_entry((unsigned)m_phdr_pmem_ptr[m_in_alloc_cnt], NULL, NULL))
+    {
+      DEBUG_PRINT_ERROR("\nERROR:Free_q is full");
+      return OMX_ErrorInsufficientResources;
+    }
+    m_in_alloc_cnt++;
+  }
+  else
+  {
+    DEBUG_PRINT_ERROR("All i/p buffers have been set!");
+    eRet = OMX_ErrorInsufficientResources;
+  }
+  return eRet;
 }
 
 /* ======================================================================
@@ -3596,91 +3391,71 @@ OMX_ERRORTYPE  omx_vdec::use_buffer(
                          OMX_IN OMX_U32                   bytes,
                          OMX_IN OMX_U8*                   buffer)
 {
-   OMX_ERRORTYPE error = OMX_ErrorNone;
-   struct vdec_setbuffer_cmd setbuffers;
-   struct vdec_ioctl_msg ioctl_msg = {NULL,NULL};
-   int i;
+  OMX_ERRORTYPE error = OMX_ErrorNone;
+  struct vdec_setbuffer_cmd setbuffers;
+  struct vdec_ioctl_msg ioctl_msg = {NULL,NULL};
 
-   if (bufferHdr == NULL || bytes == 0 || buffer == NULL)
-   {
-      DEBUG_PRINT_ERROR("bad param 0x%p %ld 0x%p",bufferHdr, bytes, buffer);
-      return OMX_ErrorBadParameter;
-   }
-     m_phdr_pmem_ptr = (OMX_BUFFERHEADERTYPE**) \
-                     calloc( (sizeof(OMX_BUFFERHEADERTYPE*)), m_inp_buf_count);
-    if(m_state == OMX_StateInvalid)
+  if (bufferHdr == NULL || bytes == 0 || buffer == NULL)
+  {
+    DEBUG_PRINT_ERROR("bad param 0x%p %ld 0x%p",bufferHdr, bytes, buffer);
+    return OMX_ErrorBadParameter;
+  }
+  if(m_state == OMX_StateInvalid)
+  {
+    DEBUG_PRINT_ERROR("Use Buffer in Invalid State\n");
+    return OMX_ErrorInvalidState;
+  }
+  if(port == OMX_CORE_INPUT_PORT_INDEX)
+    error = use_input_heap_buffers(hComp, bufferHdr, port, appData, bytes, buffer);
+  else if(port == OMX_CORE_OUTPUT_PORT_INDEX)
+    error = use_output_buffer(hComp,bufferHdr,port,appData,bytes,buffer); //not tested
+  else
+  {
+    DEBUG_PRINT_ERROR("Error: Invalid Port Index received %d\n",(int)port);
+    error = OMX_ErrorBadPortIndex;
+  }
+  DEBUG_PRINT_LOW("Use Buffer: port %u, buffer %p, eRet %d", port, *bufferHdr, error);
+  if(error == OMX_ErrorNone)
+  {
+    if(allocate_done() && BITMASK_PRESENT(&m_flags,OMX_COMPONENT_IDLE_PENDING))
     {
-        DEBUG_PRINT_ERROR("Use Buffer in Invalid State\n");
-        return OMX_ErrorInvalidState;
+      // Send the callback now
+      BITMASK_CLEAR((&m_flags),OMX_COMPONENT_IDLE_PENDING);
+      post_event(OMX_CommandStateSet,OMX_StateIdle,
+                         OMX_COMPONENT_GENERATE_EVENT);
     }
-    if(port == OMX_CORE_INPUT_PORT_INDEX)
-   {
-      error =  use_input_heap_buffers(hComp, bufferHdr,port, appData, bytes, buffer);
-      if (error != OMX_ErrorNone)
-      {
-        DEBUG_PRINT_ERROR("Error returned in use_buffer (Pmem allocation failed)");
-      }
+    if(port == OMX_CORE_INPUT_PORT_INDEX && m_inp_bPopulated &&
+       BITMASK_PRESENT(&m_flags,OMX_COMPONENT_INPUT_ENABLE_PENDING))
+    {
+      BITMASK_CLEAR((&m_flags),OMX_COMPONENT_INPUT_ENABLE_PENDING);
+      post_event(OMX_CommandPortEnable,
+          OMX_CORE_INPUT_PORT_INDEX,
+          OMX_COMPONENT_GENERATE_EVENT);
+    }
+    else if(port == OMX_CORE_OUTPUT_PORT_INDEX && m_out_bPopulated &&
+            BITMASK_PRESENT(&m_flags,OMX_COMPONENT_OUTPUT_ENABLE_PENDING))
+    {
+      BITMASK_CLEAR((&m_flags),OMX_COMPONENT_OUTPUT_ENABLE_PENDING);
+      post_event(OMX_CommandPortEnable,
+                 OMX_CORE_OUTPUT_PORT_INDEX,
+                 OMX_COMPONENT_GENERATE_EVENT);
+    }
+  }
+  return error;
+}
 
-      error = use_input_buffer(hComp,m_phdr_pmem_ptr,port,appData,bytes,buffer);
-      if (error != OMX_ErrorNone)
-      {
-        DEBUG_PRINT_ERROR("Error returned in use_buffer (Pmem allocation failed)");
-      }
-      else{
-        /*Add the Buffers to freeq*/
-        if (!m_input_free_q.insert_entry((unsigned)m_phdr_pmem_ptr [i],NULL,NULL))
-        {
-           DEBUG_PRINT_ERROR("\nERROR:Free_q is full");
-           return OMX_ErrorInsufficientResources;
-        }
-        }
-   }
-    else if(port == OMX_CORE_OUTPUT_PORT_INDEX)
-    {
-      error = use_output_buffer(hComp,bufferHdr,port,appData,bytes,buffer); //not tested
-    }
-    else
-    {
-      DEBUG_PRINT_ERROR("Error: Invalid Port Index received %d\n",(int)port);
-      error = OMX_ErrorBadPortIndex;
-    }
-    DEBUG_PRINT_LOW("Use Buffer: port %u, buffer %p, eRet %d", port, *bufferHdr, error);
-
-    if(error == OMX_ErrorNone)
-    {
-      if(allocate_done())
-      {
-        if(BITMASK_PRESENT(&m_flags,OMX_COMPONENT_IDLE_PENDING))
-        {
-          // Send the callback now
-          BITMASK_CLEAR((&m_flags),OMX_COMPONENT_IDLE_PENDING);
-          post_event(OMX_CommandStateSet,OMX_StateIdle,
-                             OMX_COMPONENT_GENERATE_EVENT);
-        }
-      }
-      if(port == OMX_CORE_INPUT_PORT_INDEX && m_inp_bPopulated)
-      {
-        if(BITMASK_PRESENT(&m_flags,OMX_COMPONENT_INPUT_ENABLE_PENDING))
-        {
-          BITMASK_CLEAR((&m_flags),OMX_COMPONENT_INPUT_ENABLE_PENDING);
-          post_event(OMX_CommandPortEnable,
-              OMX_CORE_INPUT_PORT_INDEX,
-              OMX_COMPONENT_GENERATE_EVENT);
-        }
-
-      }
-      else if(port == OMX_CORE_OUTPUT_PORT_INDEX && m_out_bPopulated)
-      {
-        if(BITMASK_PRESENT(&m_flags,OMX_COMPONENT_OUTPUT_ENABLE_PENDING))
-        {
-          BITMASK_CLEAR((&m_flags),OMX_COMPONENT_OUTPUT_ENABLE_PENDING);
-          post_event(OMX_CommandPortEnable,
-                     OMX_CORE_OUTPUT_PORT_INDEX,
-                     OMX_COMPONENT_GENERATE_EVENT);
-        }
-      }
-    }
-    return error;
+OMX_ERRORTYPE omx_vdec::free_input_buffer(unsigned int bufferindex,
+                                OMX_BUFFERHEADERTYPE *pmem_bufferHdr)
+{
+  if (m_inp_heap_ptr && !input_use_buffer && arbitrary_bytes)
+  {
+    if(m_inp_heap_ptr[bufferindex].pBuffer)
+      free(m_inp_heap_ptr[bufferindex].pBuffer);
+    m_inp_heap_ptr[bufferindex].pBuffer = NULL;
+  }
+  if (pmem_bufferHdr)
+    free_input_buffer(pmem_bufferHdr);
+  return OMX_ErrorNone;
 }
 
 OMX_ERRORTYPE omx_vdec::free_input_buffer(OMX_BUFFERHEADERTYPE *bufferHdr)
@@ -3695,19 +3470,19 @@ OMX_ERRORTYPE omx_vdec::free_input_buffer(OMX_BUFFERHEADERTYPE *bufferHdr)
   index = bufferHdr - m_inp_mem_ptr;
   DEBUG_PRINT_LOW("\n Free Input Buffer index = %d",index);
 
-  if (index < m_inp_buf_count && driver_context.ptr_inputbuffer)
+  if (index < drv_ctx.ip_buf.actualcount && drv_ctx.ptr_inputbuffer)
   {
     DEBUG_PRINT_LOW("\n Free Input Buffer index = %d",index);
-    if (driver_context.ptr_inputbuffer[index].pmem_fd > 0)
+    if (drv_ctx.ptr_inputbuffer[index].pmem_fd > 0)
     {
        struct vdec_ioctl_msg ioctl_msg = {NULL,NULL};
        struct vdec_setbuffer_cmd setbuffers;
        setbuffers.buffer_type = VDEC_BUFFER_TYPE_INPUT;
-       memcpy (&setbuffers.buffer,&driver_context.ptr_inputbuffer[index],
+       memcpy (&setbuffers.buffer,&drv_ctx.ptr_inputbuffer[index],
           sizeof (vdec_bufferpayload));
        ioctl_msg.in  = &setbuffers;
        ioctl_msg.out = NULL;
-       int ioctl_r = ioctl (driver_context.video_driver_fd,
+       int ioctl_r = ioctl (drv_ctx.video_driver_fd,
                             VDEC_IOCTL_FREE_BUFFER, &ioctl_msg);
        if (ioctl_r < 0)
        {
@@ -3715,14 +3490,14 @@ OMX_ERRORTYPE omx_vdec::free_input_buffer(OMX_BUFFERHEADERTYPE *bufferHdr)
        }
 
        DEBUG_PRINT_LOW("\n unmap the input buffer fd=%d",
-                    driver_context.ptr_inputbuffer[index].pmem_fd);
+                    drv_ctx.ptr_inputbuffer[index].pmem_fd);
        DEBUG_PRINT_LOW("\n unmap the input buffer size=%d  address = %d",
-                    driver_context.ptr_inputbuffer[index].mmaped_size,
-                    driver_context.ptr_inputbuffer[index].bufferaddr);
-       munmap (driver_context.ptr_inputbuffer[index].bufferaddr,
-               driver_context.ptr_inputbuffer[index].mmaped_size);
-       close (driver_context.ptr_inputbuffer[index].pmem_fd);
-       driver_context.ptr_inputbuffer[index].pmem_fd = -1;
+                    drv_ctx.ptr_inputbuffer[index].mmaped_size,
+                    drv_ctx.ptr_inputbuffer[index].bufferaddr);
+       munmap (drv_ctx.ptr_inputbuffer[index].bufferaddr,
+               drv_ctx.ptr_inputbuffer[index].mmaped_size);
+       close (drv_ctx.ptr_inputbuffer[index].pmem_fd);
+       drv_ctx.ptr_inputbuffer[index].pmem_fd = -1;
     }
   }
 
@@ -3741,34 +3516,39 @@ OMX_ERRORTYPE omx_vdec::free_output_buffer(OMX_BUFFERHEADERTYPE *bufferHdr)
   index = bufferHdr - m_out_mem_ptr;
   DEBUG_PRINT_LOW("\n Free ouput Buffer index = %d",index);
 
-  if (index < m_out_buf_count && driver_context.ptr_outputbuffer)
+  if (index < drv_ctx.op_buf.actualcount
+      && drv_ctx.ptr_outputbuffer)
   {
     DEBUG_PRINT_LOW("\n Free ouput Buffer index = %d addr = %x", index,
-                    driver_context.ptr_outputbuffer[index].bufferaddr);
+                    drv_ctx.ptr_outputbuffer[index].bufferaddr);
 
     struct vdec_ioctl_msg ioctl_msg = {NULL,NULL};
     struct vdec_setbuffer_cmd setbuffers;
     setbuffers.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
-    memcpy (&setbuffers.buffer,&driver_context.ptr_outputbuffer[index],
+    memcpy (&setbuffers.buffer,&drv_ctx.ptr_outputbuffer[index],
         sizeof (vdec_bufferpayload));
     ioctl_msg.in  = &setbuffers;
     ioctl_msg.out = NULL;
     DEBUG_PRINT_LOW("\nRelease the Output Buffer");
-    if (ioctl (driver_context.video_driver_fd, VDEC_IOCTL_FREE_BUFFER,
+    if (ioctl (drv_ctx.video_driver_fd, VDEC_IOCTL_FREE_BUFFER,
           &ioctl_msg) < 0)
       DEBUG_PRINT_ERROR("\nRelease output buffer failed in VCD");
 
-    if (driver_context.ptr_outputbuffer[0].pmem_fd > 0)
+    if (drv_ctx.ptr_outputbuffer[0].pmem_fd > 0 && !ouput_egl_buffers)
     {
        DEBUG_PRINT_LOW("\n unmap the output buffer fd = %d",
-                    driver_context.ptr_outputbuffer[0].pmem_fd);
+                    drv_ctx.ptr_outputbuffer[0].pmem_fd);
        DEBUG_PRINT_LOW("\n unmap the ouput buffer size=%d  address = %d",
-                    driver_context.ptr_outputbuffer[0].mmaped_size,
-                    driver_context.ptr_outputbuffer[0].bufferaddr);
-       munmap (driver_context.ptr_outputbuffer[0].bufferaddr,
-               driver_context.ptr_outputbuffer[0].mmaped_size);
-       close (driver_context.ptr_outputbuffer[0].pmem_fd);
-       driver_context.ptr_outputbuffer[0].pmem_fd = -1;
+                    drv_ctx.ptr_outputbuffer[0].mmaped_size,
+                    drv_ctx.ptr_outputbuffer[0].bufferaddr);
+       munmap (drv_ctx.ptr_outputbuffer[0].bufferaddr,
+               drv_ctx.ptr_outputbuffer[0].mmaped_size);
+#ifdef _ANDROID_
+     m_heap_ptr = NULL;
+#endif // _ANDROID_
+
+       close (drv_ctx.ptr_outputbuffer[0].pmem_fd);
+       drv_ctx.ptr_outputbuffer[0].pmem_fd = -1;
     }
   }
 
@@ -3796,31 +3576,21 @@ OMX_ERRORTYPE omx_vdec::allocate_input_heap_buffer(OMX_HANDLETYPE       hComp,
   if (m_inp_heap_ptr == NULL)
   {
     m_inp_heap_ptr = (OMX_BUFFERHEADERTYPE*) \
-                     calloc( (sizeof(OMX_BUFFERHEADERTYPE)), m_inp_buf_count);
+                     calloc( (sizeof(OMX_BUFFERHEADERTYPE)),
+                     drv_ctx.ip_buf.actualcount);
     m_phdr_pmem_ptr = (OMX_BUFFERHEADERTYPE**) \
-                     calloc( (sizeof(OMX_BUFFERHEADERTYPE*)), m_inp_buf_count);
+                     calloc( (sizeof(OMX_BUFFERHEADERTYPE*)),
+                     drv_ctx.ip_buf.actualcount);
 
     if (m_inp_heap_ptr == NULL)
     {
       DEBUG_PRINT_ERROR("\n m_inp_heap_ptr Allocation failed ");
       return OMX_ErrorInsufficientResources;
     }
-
-    h264_scratch.nAllocLen = m_inp_buf_size;
-    h264_scratch.pBuffer = (OMX_U8 *)malloc (m_inp_buf_size);
-    h264_scratch.nFilledLen = 0;
-    h264_scratch.nOffset = 0;
-
-    if (h264_scratch.pBuffer == NULL)
-    {
-      DEBUG_PRINT_ERROR("\n h264_scratch.pBuffer Allocation failed ");
-      return OMX_ErrorInsufficientResources;
-    }
-       m_frame_parser.mutils->allocate_rbsp_buffer (m_inp_buf_size);
-    }
+  }
 
   /*Find a Free index*/
-  for(i=0; i< m_inp_buf_count; i++)
+  for(i=0; i< drv_ctx.ip_buf.actualcount; i++)
   {
     if(BITMASK_ABSENT(&m_heap_inp_bm_count,i))
     {
@@ -3829,9 +3599,9 @@ OMX_ERRORTYPE omx_vdec::allocate_input_heap_buffer(OMX_HANDLETYPE       hComp,
     }
   }
 
-  if (i < m_inp_buf_count)
+  if (i < drv_ctx.ip_buf.actualcount)
   {
-    buf_addr = (unsigned char *)malloc (m_inp_buf_size);
+    buf_addr = (unsigned char *)malloc (drv_ctx.ip_buf.buffer_size);
 
     if (buf_addr == NULL)
     {
@@ -3845,7 +3615,7 @@ OMX_ERRORTYPE omx_vdec::allocate_input_heap_buffer(OMX_HANDLETYPE       hComp,
     input->pBuffer           = (OMX_U8 *)buf_addr;
     input->nSize             = sizeof(OMX_BUFFERHEADERTYPE);
     input->nVersion.nVersion = OMX_SPEC_VERSION;
-    input->nAllocLen         = m_inp_buf_size;
+    input->nAllocLen         = drv_ctx.ip_buf.buffer_size;
     input->pAppPrivate       = appData;
     input->nInputPortIndex   = OMX_CORE_INPUT_PORT_INDEX;
     DEBUG_PRINT_LOW("\n Address of Heap Buffer %p",*bufferHdr );
@@ -3898,41 +3668,42 @@ OMX_ERRORTYPE  omx_vdec::allocate_input_buffer(
   unsigned char *buf_addr = NULL;
   int pmem_fd = -1;
 
-  if(bytes != m_inp_buf_size)
+  if(bytes != drv_ctx.ip_buf.buffer_size)
   {
-    DEBUG_PRINT_LOW("\n Requested Size is wrong %d epected is %d",bytes,m_inp_buf_size);
+    DEBUG_PRINT_LOW("\n Requested Size is wrong %d epected is %d",
+      bytes, drv_ctx.ip_buf.buffer_size);
     //return OMX_ErrorBadParameter;
   }
 
   if(!m_inp_mem_ptr)
   {
-    DEBUG_PRINT_HIGH("\n Allocate i/p buffer case - Header List allocation");
-    DEBUG_PRINT_LOW("\n Allocating input buffer count %d ",m_inp_buf_count);
-    DEBUG_PRINT_LOW("\n Size of input buffer is %d",m_inp_buf_size);
+    DEBUG_PRINT_HIGH("\n Allocate i/p buffer Header: Cnt(%d) Sz(%d)",
+      drv_ctx.ip_buf.actualcount,
+      drv_ctx.ip_buf.buffer_size);
 
     m_inp_mem_ptr = (OMX_BUFFERHEADERTYPE*) \
-    calloc( (sizeof(OMX_BUFFERHEADERTYPE)), m_inp_buf_count);
+    calloc( (sizeof(OMX_BUFFERHEADERTYPE)), drv_ctx.ip_buf.actualcount);
 
     if (m_inp_mem_ptr == NULL)
     {
       return OMX_ErrorInsufficientResources;
     }
 
-    driver_context.ptr_inputbuffer = (struct vdec_bufferpayload *) \
-    calloc ((sizeof (struct vdec_bufferpayload)),m_inp_buf_count);
+    drv_ctx.ptr_inputbuffer = (struct vdec_bufferpayload *) \
+    calloc ((sizeof (struct vdec_bufferpayload)),drv_ctx.ip_buf.actualcount);
 
-    if (driver_context.ptr_inputbuffer == NULL)
+    if (drv_ctx.ptr_inputbuffer == NULL)
     {
       return OMX_ErrorInsufficientResources;
     }
 
-    for (i=0; i < m_inp_buf_count; i++)
+    for (i=0; i < drv_ctx.ip_buf.actualcount; i++)
     {
-      driver_context.ptr_inputbuffer [i].pmem_fd = -1;
+      drv_ctx.ptr_inputbuffer [i].pmem_fd = -1;
     }
   }
 
-  for(i=0; i< m_inp_buf_count; i++)
+  for(i=0; i< drv_ctx.ip_buf.actualcount; i++)
   {
     if(BITMASK_ABSENT(&m_inp_bm_count,i))
     {
@@ -3941,7 +3712,7 @@ OMX_ERRORTYPE  omx_vdec::allocate_input_buffer(
     }
   }
 
-  if(i < m_inp_buf_count)
+  if(i < drv_ctx.ip_buf.actualcount)
   {
     DEBUG_PRINT_LOW("\n Allocate input Buffer");
     pmem_fd = open (PMEM_DEVICE,O_RDWR);
@@ -3963,16 +3734,17 @@ OMX_ERRORTYPE  omx_vdec::allocate_input_buffer(
       }
     }
 
-    if(!align_pmem_buffers(pmem_fd, m_inp_buf_size,
-      driver_context.input_buffer.alignment))
+    if(!align_pmem_buffers(pmem_fd, drv_ctx.ip_buf.buffer_size,
+      drv_ctx.ip_buf.alignment))
     {
       DEBUG_PRINT_ERROR("\n align_pmem_buffers() failed");
       close(pmem_fd);
       return OMX_ErrorInsufficientResources;
     }
 
-    buf_addr = (unsigned char *)mmap(NULL,m_inp_buf_size,PROT_READ|PROT_WRITE,
-                    MAP_SHARED,pmem_fd,0);
+    buf_addr = (unsigned char *)mmap(NULL,
+      drv_ctx.ip_buf.buffer_size,
+      PROT_READ|PROT_WRITE, MAP_SHARED, pmem_fd, 0);
 
     if (buf_addr == MAP_FAILED)
     {
@@ -3980,19 +3752,19 @@ OMX_ERRORTYPE  omx_vdec::allocate_input_buffer(
       return OMX_ErrorInsufficientResources;
     }
 
-    driver_context.ptr_inputbuffer [i].bufferaddr = buf_addr;
-    driver_context.ptr_inputbuffer [i].pmem_fd = pmem_fd;
-    driver_context.ptr_inputbuffer [i].buffer_len = m_inp_buf_size;
-    driver_context.ptr_inputbuffer [i].mmaped_size = m_inp_buf_size;
-    driver_context.ptr_inputbuffer [i].offset = 0;
+    drv_ctx.ptr_inputbuffer [i].bufferaddr = buf_addr;
+    drv_ctx.ptr_inputbuffer [i].pmem_fd = pmem_fd;
+    drv_ctx.ptr_inputbuffer [i].buffer_len = drv_ctx.ip_buf.buffer_size;
+    drv_ctx.ptr_inputbuffer [i].mmaped_size = drv_ctx.ip_buf.buffer_size;
+    drv_ctx.ptr_inputbuffer [i].offset = 0;
 
     setbuffers.buffer_type = VDEC_BUFFER_TYPE_INPUT;
-    memcpy (&setbuffers.buffer,&driver_context.ptr_inputbuffer [i],
+    memcpy (&setbuffers.buffer,&drv_ctx.ptr_inputbuffer [i],
             sizeof (vdec_bufferpayload));
     ioctl_msg.in  = &setbuffers;
     ioctl_msg.out = NULL;
 
-    if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_SET_BUFFER,
+    if (ioctl (drv_ctx.video_driver_fd,VDEC_IOCTL_SET_BUFFER,
          &ioctl_msg) < 0)
     {
       DEBUG_PRINT_ERROR("\n Set Buffers Failed");
@@ -4007,10 +3779,10 @@ OMX_ERRORTYPE  omx_vdec::allocate_input_buffer(
     input->pBuffer           = (OMX_U8 *)buf_addr;
     input->nSize             = sizeof(OMX_BUFFERHEADERTYPE);
     input->nVersion.nVersion = OMX_SPEC_VERSION;
-    input->nAllocLen         = m_inp_buf_size;
+    input->nAllocLen         = drv_ctx.ip_buf.buffer_size;
     input->pAppPrivate       = appData;
     input->nInputPortIndex   = OMX_CORE_INPUT_PORT_INDEX;
-    input->pInputPortPrivate = (void *)&driver_context.ptr_inputbuffer [i];
+    input->pInputPortPrivate = (void *)&drv_ctx.ptr_inputbuffer [i];
   }
   else
   {
@@ -4062,14 +3834,16 @@ OMX_ERRORTYPE  omx_vdec::allocate_output_buffer(
     OMX_QCOM_PLATFORM_PRIVATE_ENTRY     *pPlatformEntry;
     OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *pPMEMInfo;
 
-    DEBUG_PRINT_LOW("Allocating First Output Buffer(%d)\n",m_out_buf_count);
-    nBufHdrSize        = m_out_buf_count * sizeof(OMX_BUFFERHEADERTYPE);
+    DEBUG_PRINT_LOW("Allocating First Output Buffer(%d)\n",
+      drv_ctx.op_buf.actualcount);
+    nBufHdrSize        = drv_ctx.op_buf.actualcount *
+                         sizeof(OMX_BUFFERHEADERTYPE);
 
-    nPMEMInfoSize      = m_out_buf_count *
+    nPMEMInfoSize      = drv_ctx.op_buf.actualcount *
                          sizeof(OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO);
-    nPlatformListSize  = m_out_buf_count *
+    nPlatformListSize  = drv_ctx.op_buf.actualcount *
                          sizeof(OMX_QCOM_PLATFORM_PRIVATE_LIST);
-    nPlatformEntrySize = m_out_buf_count *
+    nPlatformEntrySize = drv_ctx.op_buf.actualcount *
                          sizeof(OMX_QCOM_PLATFORM_PRIVATE_ENTRY);
 
     DEBUG_PRINT_LOW("TotalBufHdr %d BufHdrSize %d PMEM %d PL %d\n",nBufHdrSize,
@@ -4077,13 +3851,14 @@ OMX_ERRORTYPE  omx_vdec::allocate_output_buffer(
                          nPMEMInfoSize,
                          nPlatformListSize);
     DEBUG_PRINT_LOW("PE %d OutputBuffer Count %d \n",nPlatformEntrySize,
-                         m_out_buf_count);
+                         drv_ctx.op_buf.actualcount);
 
     pmem_fd = open (PMEM_DEVICE,O_RDWR);
 
     if (pmem_fd < 0)
     {
-      DEBUG_PRINT_ERROR("\nERROR:pmem fd for output buffer %d",m_out_buf_size);
+      DEBUG_PRINT_ERROR("\nERROR:pmem fd for output buffer %d",
+        drv_ctx.op_buf.buffer_size);
       return OMX_ErrorInsufficientResources;
     }
 
@@ -4093,30 +3868,36 @@ OMX_ERRORTYPE  omx_vdec::allocate_output_buffer(
 
       if (pmem_fd < 0)
       {
-        DEBUG_PRINT_ERROR("\nERROR:pmem fd for output buffer %d",m_out_buf_size);
+        DEBUG_PRINT_ERROR("\nERROR:pmem fd for output buffer %d",
+          drv_ctx.op_buf.buffer_size);
         return OMX_ErrorInsufficientResources;
       }
     }
 
-    if(!align_pmem_buffers(pmem_fd, m_out_buf_size * m_out_buf_count,
-      driver_context.output_buffer.alignment))
+    if(!align_pmem_buffers(pmem_fd, drv_ctx.op_buf.buffer_size *
+      drv_ctx.op_buf.actualcount,
+      drv_ctx.op_buf.alignment))
     {
       DEBUG_PRINT_ERROR("\n align_pmem_buffers() failed");
       close(pmem_fd);
       return OMX_ErrorInsufficientResources;
     }
 
-    pmem_baseaddress = (unsigned char *)mmap(NULL,(m_out_buf_size * m_out_buf_count),
-                       PROT_READ|PROT_WRITE,MAP_SHARED,pmem_fd,0);
+    pmem_baseaddress = (unsigned char *)mmap(NULL,
+                       (drv_ctx.op_buf.buffer_size *
+                        drv_ctx.op_buf.actualcount),
+                        PROT_READ|PROT_WRITE,MAP_SHARED,pmem_fd,0);
 #ifdef _ANDROID_
     m_heap_ptr = new VideoHeap (pmem_fd,
-                                   m_out_buf_size*m_out_buf_count,
-                                   pmem_baseaddress);
+                                drv_ctx.op_buf.buffer_size *
+                                drv_ctx.op_buf.actualcount,
+                                pmem_baseaddress);
 
 #endif
     if (pmem_baseaddress == MAP_FAILED)
     {
-      DEBUG_PRINT_ERROR("\n MMAP failed for Size %d",m_out_buf_size);
+      DEBUG_PRINT_ERROR("\n MMAP failed for Size %d",
+        drv_ctx.op_buf.buffer_size);
       return OMX_ErrorInsufficientResources;
     }
     m_out_mem_ptr = (OMX_BUFFERHEADERTYPE  *)calloc(nBufHdrSize,1);
@@ -4124,16 +3905,19 @@ OMX_ERRORTYPE  omx_vdec::allocate_output_buffer(
     char *pPtr=NULL;
     pPtr = (char*) calloc(nPlatformListSize + nPlatformEntrySize +
                                      nPMEMInfoSize,1);
-    driver_context.ptr_outputbuffer = (struct vdec_bufferpayload *) \
-      calloc (sizeof(struct vdec_bufferpayload),m_out_buf_count);
-    driver_context.ptr_respbuffer = (struct vdec_output_frameinfo  *)\
-      calloc (sizeof (struct vdec_output_frameinfo),m_out_buf_count);
+    drv_ctx.ptr_outputbuffer = (struct vdec_bufferpayload *)\
+      calloc (sizeof(struct vdec_bufferpayload),
+      drv_ctx.op_buf.actualcount);
+    drv_ctx.ptr_respbuffer = (struct vdec_output_frameinfo  *)\
+      calloc (sizeof (struct vdec_output_frameinfo),
+      drv_ctx.op_buf.actualcount);
 
-    if(m_out_mem_ptr && pPtr && driver_context.ptr_outputbuffer
-       && driver_context.ptr_respbuffer)
+    if(m_out_mem_ptr && pPtr && drv_ctx.ptr_outputbuffer
+       && drv_ctx.ptr_respbuffer)
     {
-      driver_context.ptr_outputbuffer[0].mmaped_size =
-        (m_out_buf_size * m_out_buf_count);
+      drv_ctx.ptr_outputbuffer[0].mmaped_size =
+        (drv_ctx.op_buf.buffer_size *
+         drv_ctx.op_buf.actualcount);
       bufHdr          =  m_out_mem_ptr;
       m_platform_list = (OMX_QCOM_PLATFORM_PRIVATE_LIST *)(pPtr);
       m_platform_entry= (OMX_QCOM_PLATFORM_PRIVATE_ENTRY *)
@@ -4149,7 +3933,7 @@ OMX_ERRORTYPE  omx_vdec::allocate_output_buffer(
       // Settting the entire storage nicely
       DEBUG_PRINT_LOW("bHdr %p OutMem %p PE %p\n",bufHdr, m_out_mem_ptr,pPlatformEntry);
       DEBUG_PRINT_LOW(" Pmem Info = %p \n",pPMEMInfo);
-      for(i=0; i < m_out_buf_count ; i++)
+      for(i=0; i < drv_ctx.op_buf.actualcount ; i++)
       {
         bufHdr->nSize              = sizeof(OMX_BUFFERHEADERTYPE);
         bufHdr->nVersion.nVersion  = OMX_SPEC_VERSION;
@@ -4170,22 +3954,23 @@ OMX_ERRORTYPE  omx_vdec::allocate_output_buffer(
         bufHdr->pBuffer            = NULL;
         bufHdr->nOffset            = 0;
 
-        pPMEMInfo->offset          =  m_out_buf_size*i;
+        pPMEMInfo->offset          =  drv_ctx.op_buf.buffer_size*i;
         pPMEMInfo->pmem_fd = 0;
         bufHdr->pPlatformPrivate = pPlatformList;
 
-        driver_context.ptr_outputbuffer[i].pmem_fd = pmem_fd;
+        drv_ctx.ptr_outputbuffer[i].pmem_fd = pmem_fd;
 
         /*Create a mapping between buffers*/
-        bufHdr->pOutputPortPrivate = &driver_context.ptr_respbuffer[i];
-        driver_context.ptr_respbuffer[i].client_data = (void *) \
-                                            &driver_context.ptr_outputbuffer[i];
-        driver_context.ptr_outputbuffer[i].offset = m_out_buf_size*i;
-        driver_context.ptr_outputbuffer[i].bufferaddr = \
-          pmem_baseaddress + (m_out_buf_size*i);
+        bufHdr->pOutputPortPrivate = &drv_ctx.ptr_respbuffer[i];
+        drv_ctx.ptr_respbuffer[i].client_data = (void *)\
+                                            &drv_ctx.ptr_outputbuffer[i];
+        drv_ctx.ptr_outputbuffer[i].offset = drv_ctx.op_buf.buffer_size*i;
+        drv_ctx.ptr_outputbuffer[i].bufferaddr =
+          pmem_baseaddress + (drv_ctx.op_buf.buffer_size*i);
 
-        DEBUG_PRINT_LOW("\n pmem_fd = %d offset = %d address = %p",\
-                     pmem_fd,driver_context.ptr_outputbuffer[i].offset,driver_context.ptr_outputbuffer[i].bufferaddr);
+        DEBUG_PRINT_LOW("\n pmem_fd = %d offset = %d address = %p",
+          pmem_fd, drv_ctx.ptr_outputbuffer[i].offset,
+          drv_ctx.ptr_outputbuffer[i].bufferaddr);
         // Move the buffer and buffer header pointers
         bufHdr++;
         pPMEMInfo++;
@@ -4207,21 +3992,21 @@ OMX_ERRORTYPE  omx_vdec::allocate_output_buffer(
         free(pPtr);
         pPtr = NULL;
       }
-      if(driver_context.ptr_outputbuffer)
+      if(drv_ctx.ptr_outputbuffer)
       {
-        free(driver_context.ptr_outputbuffer);
-        driver_context.ptr_outputbuffer = NULL;
+        free(drv_ctx.ptr_outputbuffer);
+        drv_ctx.ptr_outputbuffer = NULL;
       }
-      if(driver_context.ptr_respbuffer)
+      if(drv_ctx.ptr_respbuffer)
       {
-        free(driver_context.ptr_respbuffer);
-        driver_context.ptr_respbuffer = NULL;
+        free(drv_ctx.ptr_respbuffer);
+        drv_ctx.ptr_respbuffer = NULL;
       }
       eRet =  OMX_ErrorInsufficientResources;
     }
   }
 
-  for(i=0; i< m_out_buf_count; i++)
+  for(i=0; i< drv_ctx.op_buf.actualcount; i++)
   {
     if(BITMASK_ABSENT(&m_out_bm_count,i))
     {
@@ -4232,26 +4017,27 @@ OMX_ERRORTYPE  omx_vdec::allocate_output_buffer(
 
   if (eRet == OMX_ErrorNone)
   {
-    if(i < m_out_buf_count)
+    if(i < drv_ctx.op_buf.actualcount)
     {
-      m_pmem_info[i].offset = driver_context.ptr_outputbuffer[i].offset;
+      m_pmem_info[i].offset = drv_ctx.ptr_outputbuffer[i].offset;
 
 #ifdef _ANDROID_
       m_pmem_info[i].pmem_fd = (OMX_U32) m_heap_ptr.get ();
 #else
-      m_pmem_info[i].pmem_fd = driver_context.ptr_outputbuffer[i].pmem_fd ;
+      m_pmem_info[i].pmem_fd = drv_ctx.ptr_outputbuffer[i].pmem_fd ;
 #endif
 
-      driver_context.ptr_outputbuffer[i].buffer_len = m_out_buf_size;
-      //driver_context.ptr_outputbuffer[i].mmaped_size = m_out_buf_size;
+      drv_ctx.ptr_outputbuffer[i].buffer_len =
+        drv_ctx.op_buf.buffer_size;
+      //drv_ctx.ptr_outputbuffer[i].mmaped_size = drv_ctx.op_buf.buffer_size;
      setbuffers.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
-     memcpy (&setbuffers.buffer,&driver_context.ptr_outputbuffer[i],
+     memcpy (&setbuffers.buffer,&drv_ctx.ptr_outputbuffer[i],
              sizeof (vdec_bufferpayload));
      ioctl_msg.in  = &setbuffers;
      ioctl_msg.out = NULL;
 
-     DEBUG_PRINT_LOW("\n Set the Output Buffer Idx: %d Addr: %x", i, driver_context.ptr_outputbuffer[i]);
-     if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_SET_BUFFER,
+     DEBUG_PRINT_LOW("\n Set the Output Buffer Idx: %d Addr: %x", i, drv_ctx.ptr_outputbuffer[i]);
+     if (ioctl (drv_ctx.video_driver_fd,VDEC_IOCTL_SET_BUFFER,
           &ioctl_msg) < 0)
      {
        DEBUG_PRINT_ERROR("\n Set output buffer failed");
@@ -4260,7 +4046,7 @@ OMX_ERRORTYPE  omx_vdec::allocate_output_buffer(
 
       // found an empty buffer at i
       *bufferHdr = (m_out_mem_ptr + i );
-      (*bufferHdr)->pBuffer = (OMX_U8*)driver_context.ptr_outputbuffer[i].bufferaddr;
+      (*bufferHdr)->pBuffer = (OMX_U8*)drv_ctx.ptr_outputbuffer[i].bufferaddr;
       (*bufferHdr)->pAppPrivate = appData;
       BITMASK_SET(&m_out_bm_count,i);
     }
@@ -4416,104 +4202,43 @@ OMX_ERRORTYPE  omx_vdec::free_buffer(OMX_IN OMX_HANDLETYPE         hComp,
     if(port == OMX_CORE_INPUT_PORT_INDEX)
     {
       /*Check if arbitrary bytes*/
-      if (!arbitrary_bytes)
-      {
-         // check if the buffer is valid
-         if (input_use_buffer)
-         {
-           nPortIndex = buffer - m_inp_heap_ptr;
-         }
-         else{
-           nPortIndex = buffer - m_inp_mem_ptr;
-         }
-      }
+      if(!arbitrary_bytes && !input_use_buffer)
+        nPortIndex = buffer - m_inp_mem_ptr;
       else
-      {
-         nPortIndex = buffer - m_inp_heap_ptr;
-      }
+        nPortIndex = buffer - m_inp_heap_ptr;
 
         DEBUG_PRINT_LOW("free_buffer on i/p port - Port idx %d \n", nPortIndex);
-        if(nPortIndex < m_inp_buf_count)
+        if(nPortIndex < drv_ctx.ip_buf.actualcount)
         {
-          // Clear the bit associated with it.
-          BITMASK_CLEAR(&m_inp_bm_count,nPortIndex);
+         // Clear the bit associated with it.
+         BITMASK_CLEAR(&m_inp_bm_count,nPortIndex);
+         BITMASK_CLEAR(&m_heap_inp_bm_count,nPortIndex);
          if (input_use_buffer == true)
          {
-               BITMASK_CLEAR(&m_heap_inp_bm_count,nPortIndex);
-            if (m_phdr_pmem_ptr[nPortIndex])
-            {
-               DEBUG_PRINT_LOW("\n Free pmem Buffer index %d",nPortIndex);
-               free_input_buffer(m_phdr_pmem_ptr[nPortIndex]);
-            }
-            m_inp_bPopulated = OMX_FALSE;
+
+            DEBUG_PRINT_LOW("\n Free pmem Buffer index %d",nPortIndex);
+            if(m_phdr_pmem_ptr)
+              free_input_buffer(m_phdr_pmem_ptr[nPortIndex]);
          }
          else
          {
-          if (arbitrary_bytes)
-          {
-            if (m_inp_heap_ptr[nPortIndex].pBuffer)
+            if (arbitrary_bytes)
             {
-              BITMASK_CLEAR(&m_heap_inp_bm_count,nPortIndex);
-              DEBUG_PRINT_LOW("\n Free Heap Buffer index %d",nPortIndex);
-              free (m_inp_heap_ptr[nPortIndex].pBuffer);
-              m_inp_heap_ptr[nPortIndex].pBuffer = NULL;
+              if(m_phdr_pmem_ptr)
+                free_input_buffer(nPortIndex,m_phdr_pmem_ptr[nPortIndex]);
+              else
+                free_input_buffer(nPortIndex,NULL);
             }
-            if (m_phdr_pmem_ptr[nPortIndex])
-            {
-              DEBUG_PRINT_LOW("\n Free pmem Buffer index %d",nPortIndex);
-              free_input_buffer(m_phdr_pmem_ptr[nPortIndex]);
-            }
-          }
-          else
-          {
-            free_input_buffer(buffer);
-          }
-
-          m_inp_bPopulated = OMX_FALSE;
+            else
+              free_input_buffer(buffer);
          }
-          /*Free the Buffer Header*/
+         m_inp_bPopulated = OMX_FALSE;
+         /*Free the Buffer Header*/
           if (release_input_done())
           {
             DEBUG_PRINT_HIGH("\n ALL input buffers are freed/released");
-            input_use_buffer = false;
-            if (arbitrary_bytes)
-            {
-              if (m_frame_parser.mutils)
-              {
-                DEBUG_PRINT_LOW("\n Free utils parser");
-                delete (m_frame_parser.mutils);
-                m_frame_parser.mutils = NULL;
-              }
-
-              if (m_inp_heap_ptr)
-              {
-                DEBUG_PRINT_LOW("\n Free input Heap Pointer");
-                free (m_inp_heap_ptr);
-                m_inp_heap_ptr = NULL;
-              }
-
-              if (m_phdr_pmem_ptr)
-              {
-                DEBUG_PRINT_LOW("\n Free input pmem header Pointer");
-                free (m_phdr_pmem_ptr);
-                m_phdr_pmem_ptr = NULL;
-              }
-            }
-            if (m_inp_mem_ptr)
-            {
-              DEBUG_PRINT_LOW("\n Free input pmem Pointer area");
-              free (m_inp_mem_ptr);
-              m_inp_mem_ptr = NULL;
-            }
-
-            if (driver_context.ptr_inputbuffer)
-            {
-              DEBUG_PRINT_LOW("\n Free Driver Context pointer");
-              free (driver_context.ptr_inputbuffer);
-              driver_context.ptr_inputbuffer = NULL;
-            }
+            free_input_buffer_header();
           }
-
         }
         else
         {
@@ -4535,7 +4260,7 @@ OMX_ERRORTYPE  omx_vdec::free_buffer(OMX_IN OMX_HANDLETYPE         hComp,
     {
         // check if the buffer is valid
         nPortIndex = buffer - (OMX_BUFFERHEADERTYPE*)m_out_mem_ptr;
-        if(nPortIndex < m_out_buf_count)
+        if(nPortIndex < drv_ctx.op_buf.actualcount)
         {
             DEBUG_PRINT_LOW("free_buffer on o/p port - Port idx %d \n", nPortIndex);
             // Clear the bit associated with it.
@@ -4545,23 +4270,7 @@ OMX_ERRORTYPE  omx_vdec::free_buffer(OMX_IN OMX_HANDLETYPE         hComp,
 
             if (release_output_done())
             {
-              DEBUG_PRINT_HIGH("\n ALL output buffers are freed/released");
-              output_use_buffer = false;
-              if (m_out_mem_ptr)
-              {
-                free (m_out_mem_ptr);
-                m_out_mem_ptr = NULL;
-              }
-              if (driver_context.ptr_respbuffer)
-              {
-                free (driver_context.ptr_respbuffer);
-                driver_context.ptr_respbuffer = NULL;
-              }
-              if (driver_context.ptr_outputbuffer)
-              {
-                free (driver_context.ptr_outputbuffer);
-                driver_context.ptr_outputbuffer = NULL;
-              }
+              free_output_buffer_header();
             }
         }
         else
@@ -4619,7 +4328,7 @@ OMX_ERRORTYPE  omx_vdec::empty_this_buffer(OMX_IN OMX_HANDLETYPE         hComp,
                                            OMX_IN OMX_BUFFERHEADERTYPE* buffer)
 {
   OMX_ERRORTYPE ret1 = OMX_ErrorNone;
-  unsigned int nBufferIndex = m_inp_buf_count;
+  unsigned int nBufferIndex = drv_ctx.ip_buf.actualcount;
 
   if(m_state == OMX_StateInvalid)
   {
@@ -4655,6 +4364,8 @@ OMX_ERRORTYPE  omx_vdec::empty_this_buffer(OMX_IN OMX_HANDLETYPE         hComp,
      {
        nBufferIndex = buffer - m_inp_heap_ptr;
        m_inp_mem_ptr[nBufferIndex].nFilledLen = m_inp_heap_ptr[nBufferIndex].nFilledLen;
+       m_inp_mem_ptr[nBufferIndex].nTimeStamp = m_inp_heap_ptr[nBufferIndex].nTimeStamp;
+       m_inp_mem_ptr[nBufferIndex].nFlags = m_inp_heap_ptr[nBufferIndex].nFlags;
        buffer = &m_inp_mem_ptr[nBufferIndex];
        DEBUG_PRINT_LOW("Non-Arbitrary mode - buffer address is: malloc %p, pmem%p in Index %d, buffer %p of size %d",
                          &m_inp_heap_ptr[nBufferIndex], &m_inp_mem_ptr[nBufferIndex],nBufferIndex, buffer, buffer->nFilledLen);
@@ -4664,13 +4375,14 @@ OMX_ERRORTYPE  omx_vdec::empty_this_buffer(OMX_IN OMX_HANDLETYPE         hComp,
      }
   }
 
-  if (nBufferIndex > m_inp_buf_count )
+  if (nBufferIndex > drv_ctx.ip_buf.actualcount )
   {
     DEBUG_PRINT_ERROR("\nERROR:ETB nBufferIndex is invalid");
     return OMX_ErrorBadParameter;
   }
 
-  DEBUG_PRINT_LOW("\n ETB: bufhdr = %p, bufhdr->pBuffer = %p", buffer, buffer->pBuffer);
+  DEBUG_PRINT_LOW("ETB: bufhdr = %p, bufhdr->pBuffer = %p bufhdr->nTimeStamp = %lld",
+    buffer, buffer->pBuffer, buffer->nTimeStamp);
   if (arbitrary_bytes)
   {
     post_event ((unsigned)hComp,(unsigned)buffer,
@@ -4678,6 +4390,7 @@ OMX_ERRORTYPE  omx_vdec::empty_this_buffer(OMX_IN OMX_HANDLETYPE         hComp,
   }
   else
   {
+    set_frame_rate(buffer->nTimeStamp);
     post_event ((unsigned)hComp,(unsigned)buffer,OMX_COMPONENT_GENERATE_ETB);
   }
   return OMX_ErrorNone;
@@ -4719,7 +4432,7 @@ OMX_ERRORTYPE  omx_vdec::empty_this_buffer_proxy(OMX_IN OMX_HANDLETYPE         h
 
   nPortIndex = buffer-((OMX_BUFFERHEADERTYPE *)m_inp_mem_ptr);
 
-  if (nPortIndex > m_inp_buf_count)
+  if (nPortIndex > drv_ctx.ip_buf.actualcount)
   {
     DEBUG_PRINT_ERROR("\nERROR:empty_this_buffer_proxy invalid nPortIndex[%u]",
         nPortIndex);
@@ -4728,7 +4441,7 @@ OMX_ERRORTYPE  omx_vdec::empty_this_buffer_proxy(OMX_IN OMX_HANDLETYPE         h
 
   pending_input_buffers++;
 
-  if( input_flush_progress == true || m_ineos_reached == 1)
+  if( input_flush_progress == true )
   {
     DEBUG_PRINT_LOW("\n Flush in progress return buffer ");
     post_event ((unsigned int)buffer,VDEC_S_SUCCESS,
@@ -4738,7 +4451,7 @@ OMX_ERRORTYPE  omx_vdec::empty_this_buffer_proxy(OMX_IN OMX_HANDLETYPE         h
 
   temp_buffer = (struct vdec_bufferpayload *)buffer->pInputPortPrivate;
 
-  if ((temp_buffer -  driver_context.ptr_inputbuffer) > m_inp_buf_count)
+  if ((temp_buffer -  drv_ctx.ptr_inputbuffer) > drv_ctx.ip_buf.actualcount)
   {
     return OMX_ErrorBadParameter;
   }
@@ -4773,7 +4486,7 @@ OMX_ERRORTYPE  omx_vdec::empty_this_buffer_proxy(OMX_IN OMX_HANDLETYPE         h
 
     if (first_frame == 0)
     {
-       first_buffer = (unsigned char *)malloc (m_inp_buf_size);
+       first_buffer = (unsigned char *)malloc (drv_ctx.ip_buf.buffer_size);
        DEBUG_PRINT_LOW("\n Copied the first buffer data size %d ",
                     temp_buffer->buffer_len);
        first_frame = 1;
@@ -4815,18 +4528,25 @@ OMX_ERRORTYPE  omx_vdec::empty_this_buffer_proxy(OMX_IN OMX_HANDLETYPE         h
   }
 #endif
 
-  if (temp_buffer->buffer_len == 0 || (buffer->nFlags & 0x01))
+  if (temp_buffer->buffer_len == 0 || (buffer->nFlags & OMX_BUFFERFLAG_EOS))
   {
     DEBUG_PRINT_HIGH("\n Rxd i/p EOS, Notify Driver that EOS has been reached");
     frameinfo.flags |= VDEC_BUFFERFLAG_EOS;
-    m_ineos_reached = 1;
+    h264_scratch.nFilledLen = 0;
+    nal_count = 0;
+    look_ahead_nal = false;
+    frame_count = 0;
+    first_frame = 0;
+    if (m_frame_parser.mutils)
+      m_frame_parser.mutils->initialize_frame_checking_environment();
+    m_frame_parser.flush();
   }
 
-  DEBUG_PRINT_LOW("\n Decode Input Frame Size %d",frameinfo.datalen);
+  DEBUG_PRINT_LOW("Decode Input Sz %d Ts %lld",
+    frameinfo.datalen, frameinfo.timestamp);
   ioctl_msg.in = &frameinfo;
   ioctl_msg.out = NULL;
-
-  if (ioctl(driver_context.video_driver_fd,VDEC_IOCTL_DECODE_FRAME,
+  if (ioctl(drv_ctx.video_driver_fd,VDEC_IOCTL_DECODE_FRAME,
             &ioctl_msg) < 0)
   {
     /*Generate an async error and move to invalid state*/
@@ -4874,7 +4594,7 @@ OMX_ERRORTYPE  omx_vdec::fill_this_buffer(OMX_IN OMX_HANDLETYPE  hComp,
     return OMX_ErrorIncorrectStateOperation;
   }
 
-  if (buffer == NULL || ((buffer - m_out_mem_ptr) > m_out_buf_size))
+  if (buffer == NULL || ((buffer - m_out_mem_ptr) >= drv_ctx.op_buf.actualcount))
   {
     return OMX_ErrorBadParameter;
   }
@@ -4916,19 +4636,17 @@ OMX_ERRORTYPE  omx_vdec::fill_this_buffer_proxy(
   struct vdec_output_frameinfo  *ptr_respbuffer = NULL;
 
 
-  if (bufferAdd == NULL || ((buffer - m_out_mem_ptr) > m_out_buf_count) )
-  {
+  if (bufferAdd == NULL || ((buffer - m_out_mem_ptr) >
+      drv_ctx.op_buf.actualcount) )
     return OMX_ErrorBadParameter;
-  }
 
   DEBUG_PRINT_LOW("\n FTBProxy: bufhdr = %p, bufhdr->pBuffer = %p",
       bufferAdd, bufferAdd->pBuffer);
   /*Return back the output buffer to client*/
-  if((m_out_bEnabled != OMX_TRUE)
-      || output_flush_progress == true || m_outeos_reached == 1)
+  if(m_out_bEnabled != OMX_TRUE || output_flush_progress == true)
   {
-    DEBUG_PRINT_LOW("\n Output Buffers return in EOS condition");
-    buffer->nFlags |= m_outeos_reached;
+    DEBUG_PRINT_LOW("\n Output Buffers return flush/disable condition");
+    buffer->nFilledLen = 0;
     m_cb.FillBufferDone (hComp,m_app_data,buffer);
     return OMX_ErrorNone;
   }
@@ -4950,7 +4668,7 @@ OMX_ERRORTYPE  omx_vdec::fill_this_buffer_proxy(
 
   ioctl_msg.in = &fillbuffer;
   ioctl_msg.out = NULL;
-  if (ioctl (driver_context.video_driver_fd,
+  if (ioctl (drv_ctx.video_driver_fd,
          VDEC_IOCTL_FILL_OUTPUT_BUFFER,&ioctl_msg) < 0)
   {
     DEBUG_PRINT_ERROR("\n Decoder frame failed");
@@ -5020,50 +4738,31 @@ OMX_ERRORTYPE  omx_vdec::component_deinit(OMX_IN OMX_HANDLETYPE hComp)
     if(m_out_mem_ptr)
     {
         DEBUG_PRINT_LOW("Freeing the Output Memory\n");
-        for (i=0; i<m_out_buf_count; i++ )
+        for (i=0; i < drv_ctx.op_buf.actualcount; i++ )
         {
           free_output_buffer (&m_out_mem_ptr[i]);
         }
-        if (driver_context.ptr_outputbuffer)
-        {
-          free (driver_context.ptr_outputbuffer);
-          driver_context.ptr_outputbuffer = NULL;
-        }
-
-        if (driver_context.ptr_respbuffer)
-        {
-          free (driver_context.ptr_respbuffer);
-          driver_context.ptr_respbuffer = NULL;
-        }
-        free(m_out_mem_ptr);
-        m_out_mem_ptr = NULL;
     }
 
     /*Check if the input buffers have to be cleaned up*/
-    if(m_inp_mem_ptr)
+    if(m_inp_mem_ptr || m_inp_heap_ptr)
     {
         DEBUG_PRINT_LOW("Freeing the Input Memory\n");
-        for (i=0; i<m_inp_buf_count; i++ )
+        for (i=0; i<drv_ctx.ip_buf.actualcount; i++ )
         {
-          free_input_buffer (&m_inp_mem_ptr[i]);
+          if (m_inp_mem_ptr)
+            free_input_buffer (i,&m_inp_mem_ptr[i]);
+          else
+            free_input_buffer (i,NULL);
         }
-
-        if (driver_context.ptr_inputbuffer)
-        {
-          free (driver_context.ptr_inputbuffer);
-          driver_context.ptr_inputbuffer = NULL;
-        }
-
-        free(m_inp_mem_ptr);
-        m_inp_mem_ptr = NULL;
     }
-
+    free_input_buffer_header();
+    free_output_buffer_header();
     if(h264_scratch.pBuffer)
     {
-      free(h264_scratch.pBuffer);
-      h264_scratch.pBuffer = NULL;
+        free(h264_scratch.pBuffer);
+        h264_scratch.pBuffer = NULL;
     }
-
     if(m_platform_list)
     {
         free(m_platform_list);
@@ -5084,10 +4783,20 @@ OMX_ERRORTYPE  omx_vdec::component_deinit(OMX_IN OMX_HANDLETYPE hComp)
     m_etb_q.m_read = m_etb_q.m_write =0;
 
     DEBUG_PRINT_LOW("\n Calling VDEC_IOCTL_STOP_NEXT_MSG");
-    (void)ioctl(driver_context.video_driver_fd, VDEC_IOCTL_STOP_NEXT_MSG,
+    (void)ioctl(drv_ctx.video_driver_fd, VDEC_IOCTL_STOP_NEXT_MSG,
         NULL);
     DEBUG_PRINT_HIGH("\n Close the driver instance");
-    close(driver_context.video_driver_fd);
+#ifdef _ANDROID_
+   /* get strong count gets the refernce count of the pmem, the count will
+    * be incremented by our kernal driver and surface flinger, by the time
+    * we close the pmem, this cound needs to be zero, but there is no way
+    * for us to know when surface flinger reduces its cound, so we wait
+    * here in a infinite loop till the count is zero
+    */
+     m_heap_ptr = NULL;
+#endif // _ANDROID_
+
+    close(drv_ctx.video_driver_fd);
 
 #ifdef INPUT_BUFFER_LOG
     fclose (inputBufferFile1);
@@ -5095,13 +4804,6 @@ OMX_ERRORTYPE  omx_vdec::component_deinit(OMX_IN OMX_HANDLETYPE hComp)
 #ifdef OUTPUT_BUFFER_LOG
     fclose (outputBufferFile1);
 #endif
-#ifdef _ANDROID_
-    //for (i=0; i<m_out_buf_count; i++ )
-    {
-       // Clear the strong reference
-      m_heap_ptr.clear();
-    }
-#endif // _ANDROID_
   DEBUG_PRINT_HIGH("\n omx_vdec::component_deinit() complete");
   return OMX_ErrorNone;
 }
@@ -5126,8 +4828,59 @@ OMX_ERRORTYPE  omx_vdec::use_EGL_image(OMX_IN OMX_HANDLETYPE                hCom
                                           OMX_IN OMX_PTR                     appData,
                                           OMX_IN void*                      eglImage)
 {
-    DEBUG_PRINT_ERROR("Error : use_EGL_image:  Not Implemented \n");
-    return OMX_ErrorNotImplemented;
+  OMX_QCOM_PLATFORM_PRIVATE_LIST pmem_list;
+  OMX_QCOM_PLATFORM_PRIVATE_ENTRY pmem_entry;
+  OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO pmem_info;
+
+#ifdef USE_EGL_IMAGE_GPU
+   PFNEGLQUERYIMAGEQUALCOMMPROC egl_queryfunc;
+   EGLint fd = -1, offset = 0;
+#else
+   int fd = -1, offset = 0;
+#endif
+   LOGE("\nuse EGL image support for decoder");
+   if (!bufferHdr || !eglImage|| port != OMX_CORE_OUTPUT_PORT_INDEX) {
+     DEBUG_PRINT_ERROR("\n ");
+   }
+#ifdef USE_EGL_IMAGE_GPU
+   if(m_display_id == NULL) {
+        DEBUG_PRINT_ERROR("Display ID is not set by IL client \n");
+        return OMX_ErrorInsufficientResources;
+   }
+   egl_queryfunc = (PFNEGLQUERYIMAGEQUALCOMMPROC)
+     eglGetProcAddress("eglQueryImageKHR");
+   egl_queryfunc(m_display_id, eglImage, EGL_BUFFER_HANDLE_QCOM,
+            &fd);
+    egl_queryfunc(m_display_id, eglImage, EGL_BUFFER_OFFSET_QCOM,
+          &offset);
+#else //with OMX test app
+    struct temp_egl {
+        int pmem_fd;
+        int offset;
+    };
+    struct temp_egl *temp_egl_id;
+    temp_egl_id = (struct temp_egl *)eglImage;
+    fd = temp_egl_id->pmem_fd;
+    offset = temp_egl_id->offset;
+#endif
+    if (fd < 0) {
+        DEBUG_PRINT_ERROR("Improper pmem fd by EGL client %d  \n",fd);
+        return OMX_ErrorInsufficientResources;
+   }
+   pmem_info.pmem_fd = (OMX_U32) fd;
+   pmem_info.offset = (OMX_U32) offset;
+   pmem_entry.entry = (void *) &pmem_info;
+   pmem_entry.type = OMX_QCOM_PLATFORM_PRIVATE_PMEM;
+   pmem_list.entryList = &pmem_entry;
+   pmem_list.nEntries = 1;
+   ouput_egl_buffers = true;
+   if (OMX_ErrorNone != use_buffer(hComp,bufferHdr, port,
+       (void *)&pmem_list, drv_ctx.op_buf.buffer_size,
+        (OMX_U8 *)eglImage)) {
+     DEBUG_PRINT_ERROR("use buffer call failed for egl image\n");
+     return OMX_ErrorInsufficientResources;
+   }
+   return OMX_ErrorNone;
 }
 
 /* ======================================================================
@@ -5149,7 +4902,7 @@ OMX_ERRORTYPE  omx_vdec::component_role_enum(OMX_IN OMX_HANDLETYPE hComp,
 {
   OMX_ERRORTYPE eRet = OMX_ErrorNone;
 
-  if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.mpeg4",OMX_MAX_STRINGNAME_SIZE))
+  if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.mpeg4",OMX_MAX_STRINGNAME_SIZE))
   {
     if((0 == index) && role)
     {
@@ -5161,7 +4914,7 @@ OMX_ERRORTYPE  omx_vdec::component_role_enum(OMX_IN OMX_HANDLETYPE hComp,
       eRet = OMX_ErrorNoMore;
     }
   }
-  else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.h263",OMX_MAX_STRINGNAME_SIZE))
+  else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.h263",OMX_MAX_STRINGNAME_SIZE))
   {
     if((0 == index) && role)
     {
@@ -5174,7 +4927,13 @@ OMX_ERRORTYPE  omx_vdec::component_role_enum(OMX_IN OMX_HANDLETYPE hComp,
       eRet = OMX_ErrorNoMore;
     }
   }
-  else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.divx",OMX_MAX_STRINGNAME_SIZE))
+#ifdef MAX_RES_1080P
+  else if((!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.divx",OMX_MAX_STRINGNAME_SIZE)) ||
+          (!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.divx311",OMX_MAX_STRINGNAME_SIZE))
+          )
+#else
+  else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.divx",OMX_MAX_STRINGNAME_SIZE))
+#endif
   {
     if((0 == index) && role)
     {
@@ -5187,7 +4946,7 @@ OMX_ERRORTYPE  omx_vdec::component_role_enum(OMX_IN OMX_HANDLETYPE hComp,
       eRet = OMX_ErrorNoMore;
     }
   }
-  else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.avc",OMX_MAX_STRINGNAME_SIZE))
+  else if(!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.avc",OMX_MAX_STRINGNAME_SIZE))
   {
     if((0 == index) && role)
     {
@@ -5200,7 +4959,9 @@ OMX_ERRORTYPE  omx_vdec::component_role_enum(OMX_IN OMX_HANDLETYPE hComp,
       eRet = OMX_ErrorNoMore;
     }
   }
-  else if(!strncmp(driver_context.kind, "OMX.qcom.video.decoder.vc1",OMX_MAX_STRINGNAME_SIZE))
+  else if( (!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.vc1",OMX_MAX_STRINGNAME_SIZE)) ||
+           (!strncmp(drv_ctx.kind, "OMX.qcom.video.decoder.wmv",OMX_MAX_STRINGNAME_SIZE))
+           )
   {
     if((0 == index) && role)
     {
@@ -5280,7 +5041,7 @@ bool omx_vdec::allocate_input_done(void)
   }
   if(m_inp_mem_ptr )
   {
-    for(;i<m_inp_buf_count;i++)
+    for(;i<drv_ctx.ip_buf.actualcount;i++)
     {
       if(BITMASK_ABSENT(&m_inp_bm_count,i))
       {
@@ -5288,12 +5049,12 @@ bool omx_vdec::allocate_input_done(void)
       }
     }
   }
-  if(i==m_inp_buf_count)
+  if(i == drv_ctx.ip_buf.actualcount)
   {
     bRet = true;
-    DEBUG_PRINT_HIGH("\n Allocate done for all i/p buffers");
+    DEBUG_PRINT_HIGH("Allocate done for all i/p buffers");
   }
-  if(i==m_inp_buf_count && m_inp_bEnabled)
+  if(i==drv_ctx.ip_buf.actualcount && m_inp_bEnabled)
   {
      m_inp_bPopulated = OMX_TRUE;
   }
@@ -5323,9 +5084,9 @@ bool omx_vdec::allocate_output_done(void)
       return bRet;
   }
 
-  if(m_out_mem_ptr )
+  if (m_out_mem_ptr)
   {
-    for(;j<m_out_buf_count;j++)
+    for(;j < drv_ctx.op_buf.actualcount;j++)
     {
       if(BITMASK_ABSENT(&m_out_bm_count,j))
       {
@@ -5334,16 +5095,14 @@ bool omx_vdec::allocate_output_done(void)
     }
   }
 
-  if(j==m_out_buf_count)
+  if(j == drv_ctx.op_buf.actualcount)
   {
     bRet = true;
-    DEBUG_PRINT_HIGH("\n Allocate done for all o/p buffers");
+    DEBUG_PRINT_HIGH("Allocate done for all o/p buffers");
+    if(m_out_bEnabled)
+       m_out_bPopulated = OMX_TRUE;
   }
 
-  if(j==m_out_buf_count && m_out_bEnabled)
-  {
-     m_out_bPopulated = OMX_TRUE;
-  }
   return bRet;
 }
 
@@ -5398,14 +5157,14 @@ bool omx_vdec::release_output_done(void)
   DEBUG_PRINT_LOW("\n Value of m_out_mem_ptr %p",m_inp_mem_ptr);
   if(m_out_mem_ptr)
   {
-      for(;j<m_out_buf_count;j++)
+      for(;j < drv_ctx.op_buf.actualcount ; j++)
       {
         if(BITMASK_PRESENT(&m_out_bm_count,j))
         {
           break;
         }
       }
-    if(j==m_out_buf_count)
+    if(j == drv_ctx.op_buf.actualcount)
     {
       m_out_bm_count = 0;
       bRet = true;
@@ -5440,14 +5199,14 @@ bool omx_vdec::release_input_done(void)
   DEBUG_PRINT_LOW("\n Value of m_inp_mem_ptr %p",m_inp_mem_ptr);
   if(m_inp_mem_ptr)
   {
-      for(;j<m_inp_buf_count;j++)
+      for(;j<drv_ctx.ip_buf.actualcount;j++)
       {
         if( BITMASK_PRESENT(&m_inp_bm_count,j))
         {
           break;
         }
       }
-    if(j==m_inp_buf_count)
+    if(j==drv_ctx.ip_buf.actualcount)
     {
       bRet = true;
     }
@@ -5459,134 +5218,34 @@ bool omx_vdec::release_input_done(void)
   return bRet;
 }
 
-/* ======================================================================
-FUNCTION
-  omx_vdec::omx_vdec_check_port_settings
-
-DESCRIPTION
-  Parse meta data to check the height and width param
-  Check the level and profile
-
-PARAMETERS
-  None.
-
-RETURN VALUE
-  OMX_ErrorNone, if profile and level are supported
-  OMX_ErrorUnsupportedSetting, if profile and level are not supported
-========================================================================== */
-OMX_ERRORTYPE omx_vdec::omx_vdec_check_port_settings(void)
-{
-    struct vdec_ioctl_msg ioctl_msg;
-    unsigned int alignment = 0,buffer_size = 0;
-    OMX_ERRORTYPE eRet = OMX_ErrorNone;
-
-    ioctl_msg.in = NULL;
-    ioctl_msg.out = &driver_context.video_resoultion;
-    if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_GET_PICRES,&ioctl_msg))
-    {
-      DEBUG_PRINT_ERROR("\n Error in VDEC_IOCTL_GET_PICRES in port_setting");
-      return OMX_ErrorHardware;
-    }
-
-    ioctl_msg.in = NULL;
-    ioctl_msg.out = &driver_context.output_buffer;
-    if (ioctl (driver_context.video_driver_fd,VDEC_IOCTL_GET_BUFFER_REQ,
-               &ioctl_msg))
-    {
-      DEBUG_PRINT_ERROR("\n Error in VDEC_IOCTL_GET_BUFFER_REQ in port_setting");
-      return OMX_ErrorHardware;
-    }
-    DEBUG_PRINT_HIGH("\n Queried Dimensions H=%d W=%d Act H=%d W=%d",
-                       driver_context.video_resoultion.frame_height,
-                       driver_context.video_resoultion.frame_width,
-                       m_height,m_width);
-    DEBUG_PRINT_HIGH("\n Queried Buffer ACnt=%d BSiz=%d Act Acnt=%d Bsiz=%d",
-                       driver_context.output_buffer.actualcount,
-                       driver_context.output_buffer.buffer_size,
-                       m_out_buf_count,m_out_buf_size);
-
-    DEBUG_PRINT_HIGH("\n Queried stride cuur Str=%d cur scan=%d Act str=%d act scan =%d",
-                       driver_context.video_resoultion.stride,driver_context.video_resoultion.scan_lines,
-                       stride,scan_lines);
-
-    alignment = driver_context.output_buffer.alignment;
-    buffer_size = driver_context.output_buffer.buffer_size;
-    m_out_buf_size = (buffer_size + alignment) & (~alignment);
-    m_crop_dy = m_height      = driver_context.video_resoultion.frame_height;
-    m_crop_dx = m_width       = driver_context.video_resoultion.frame_width;
-    scan_lines = driver_context.video_resoultion.scan_lines;
-    stride = driver_context.video_resoultion.stride;
-    m_port_height             = m_height;
-    m_port_width              = m_width;
-
-    return eRet;
-}
-
-
-/* ======================================================================
-FUNCTION
-  omx_vdec::omx_vdec_validate_port_param
-
-DESCRIPTION
-  Get the PMEM area from video decoder
-
-PARAMETERS
-  None.
-
-RETURN VALUE
-  None
-========================================================================== */
-OMX_ERRORTYPE omx_vdec::omx_vdec_validate_port_param(int height, int width)
-{
-    OMX_ERRORTYPE ret = OMX_ErrorNone;
-    long hxw = height*width;
-    long lmt_hxw = 0;
-
-    return ret;
-}
-
 OMX_ERRORTYPE omx_vdec::fill_buffer_done(OMX_HANDLETYPE hComp,
                                OMX_BUFFERHEADERTYPE * buffer)
 {
   OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *pPMEMInfo = NULL;
-
-  if (buffer == NULL || ((buffer - m_out_mem_ptr) > m_out_buf_count))
-  {
-     return OMX_ErrorBadParameter;
-  }
+#ifdef OMX_VDEC_PERF
+  static OMX_U32 proc_frms = 0;
+#endif
+  if (!buffer || (buffer - m_out_mem_ptr) >= drv_ctx.op_buf.actualcount)
+    return OMX_ErrorBadParameter;
 
   DEBUG_PRINT_LOW("\n fill_buffer_done: bufhdr = %p, bufhdr->pBuffer = %p",
       buffer, buffer->pBuffer);
   pending_output_buffers --;
 
-  if (buffer->nFlags & 0x01)
+  if (buffer->nFlags & OMX_BUFFERFLAG_EOS)
   {
     DEBUG_PRINT_LOW("\n Output EOS has been reached");
-
-    m_outeos_reached = 0;
-    m_ineos_reached = 0;
-    h264_scratch.nFilledLen = 0;
-    nal_count = 0;
-    look_ahead_nal = false;
-    frame_count = 0;
-
-    if (m_frame_parser.mutils)
-    {
-      m_frame_parser.mutils->initialize_frame_checking_environment();
-    }
     if (psource_frame)
     {
-      m_cb.EmptyBufferDone(&m_cmp ,m_app_data,psource_frame);
+      m_cb.EmptyBufferDone(&m_cmp, m_app_data, psource_frame);
       psource_frame = NULL;
     }
-
     if (pdest_frame)
     {
       pdest_frame->nFilledLen = 0;
       m_input_free_q.insert_entry((unsigned) pdest_frame,NULL,NULL);
       pdest_frame = NULL;
     }
-    m_frame_parser.flush();
   }
 
   DEBUG_PRINT_LOW("\n In fill Buffer done call address %p ",buffer);
@@ -5597,12 +5256,48 @@ OMX_ERRORTYPE omx_vdec::fill_buffer_done(OMX_HANDLETYPE hComp,
                   outputBufferFile1);
   }
 #endif
-  /* For use buffer we need to copy the data */
   if (m_cb.FillBufferDone)
   {
-    pPMEMInfo  = (OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *)
-                   ((OMX_QCOM_PLATFORM_PRIVATE_LIST *)
-                      buffer->pPlatformPrivate)->entryList->entry;
+    if (output_flush_progress)
+    {
+      DEBUG_PRINT_LOW("FBD: Buffer (%p) flushed", buffer);
+      buffer->nFilledLen = 0;
+      buffer->nTimeStamp = 0;
+      buffer->nFlags &= ~OMX_BUFFERFLAG_EXTRADATA;
+    }
+    else if (buffer->nFilledLen > 0)
+    {
+      bool ts_in_metadata = false;
+      OMX_S64 original_timestamp = buffer->nTimeStamp;
+      ts_in_metadata = extradata_parser.parse_extradata(buffer,
+                       drv_ctx.decoder_format, drv_ctx.interlace);
+      if (arbitrary_bytes)
+        if (ts_in_metadata)
+          set_frame_rate(buffer->nTimeStamp);
+        else
+          adjust_timestamp(buffer->nTimeStamp);
+      else
+        // For frame mode metadata is processed but timestamp not changed
+        buffer->nTimeStamp = original_timestamp;
+#ifdef OMX_VDEC_PERF
+      if (!proc_frms)
+        fps_metrics.start();
+      proc_frms++;
+      if (buffer->nFlags & OMX_BUFFERFLAG_EOS)
+      {
+        OMX_U64 proc_time = 0;
+        fps_metrics.stop();
+        proc_time = fps_metrics.processing_time_us();
+        DEBUG_PRINT_HIGH("FBD: proc_frms(%u) proc_time(%.2f)S fps(%.2f)",
+                          proc_frms, (float)proc_time / 1e6,
+                          (float)(1e6 * proc_frms) / proc_time);
+        proc_frms = 0;
+      }
+#endif
+    }
+    pPMEMInfo = (OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *)
+                ((OMX_QCOM_PLATFORM_PRIVATE_LIST *)
+                buffer->pPlatformPrivate)->entryList->entry;
     DEBUG_PRINT_LOW("\n Before FBD callback Accessed Pmeminfo %d",pPMEMInfo->pmem_fd);
     m_cb.FillBufferDone (hComp,m_app_data,buffer);
     DEBUG_PRINT_LOW("\n After Fill Buffer Done callback %d",pPMEMInfo->pmem_fd);
@@ -5619,7 +5314,7 @@ OMX_ERRORTYPE omx_vdec::empty_buffer_done(OMX_HANDLETYPE         hComp,
                                           OMX_BUFFERHEADERTYPE* buffer)
 {
 
-    if (buffer == NULL || ((buffer - m_inp_mem_ptr) > m_inp_buf_count))
+    if (buffer == NULL || ((buffer - m_inp_mem_ptr) > drv_ctx.ip_buf.actualcount))
     {
         DEBUG_PRINT_ERROR("\n empty_buffer_done: ERROR bufhdr = %p", buffer);
        return OMX_ErrorBadParameter;
@@ -5719,7 +5414,7 @@ int omx_vdec::async_message_process (void *context, void* message)
 
 
     if (omxhdr == NULL ||
-       ((omxhdr - omx->m_inp_mem_ptr) > omx->m_inp_buf_count) )
+       ((omxhdr - omx->m_inp_mem_ptr) > omx->drv_ctx.ip_buf.actualcount) )
     {
        omxhdr = NULL;
        vdec_msg->status_code = VDEC_S_EFATAL;
@@ -5731,91 +5426,54 @@ int omx_vdec::async_message_process (void *context, void* message)
   case VDEC_MSG_RESP_OUTPUT_FLUSHED:
   case VDEC_MSG_RESP_OUTPUT_BUFFER_DONE:
     omxhdr = (OMX_BUFFERHEADERTYPE*)vdec_msg->msgdata.output_frame.client_data;
-    DEBUG_PRINT_LOW("\n Got Buffer back from Driver %p omxhdr time stamp = %d " ,omxhdr,vdec_msg->msgdata.output_frame.time_stamp);
-
-    if  ( (omxhdr != NULL) &&
-         ((omxhdr - omx->m_out_mem_ptr)  < omx->m_out_buf_count) &&
-         (omxhdr->pOutputPortPrivate != NULL) &&
-         ( ((struct vdec_output_frameinfo *)omxhdr->pOutputPortPrivate
-             - omx->driver_context.ptr_respbuffer) < omx->m_out_buf_count)
-         )
+    DEBUG_PRINT_LOW("Got Buffer back from Driver %p omxhdr time stamp = %lld ",
+      omxhdr, vdec_msg->msgdata.output_frame.time_stamp);
+    if (omxhdr && omxhdr->pOutputPortPrivate &&
+        ((omxhdr - omx->m_out_mem_ptr) < omx->drv_ctx.op_buf.actualcount) &&
+         (((struct vdec_output_frameinfo *)omxhdr->pOutputPortPrivate
+            - omx->drv_ctx.ptr_respbuffer) < omx->drv_ctx.op_buf.actualcount))
     {
       if (vdec_msg->msgdata.output_frame.len <=  omxhdr->nAllocLen)
       {
-        if (omx->arbitrary_bytes ||
-            omx->eCompressionFormat == QOMX_VIDEO_CodingDivx)
-        {
-          if (omx->valid_prev_ts) {
-            if (vdec_msg->msgdata.output_frame.time_stamp <= omx->prev_frame_ts)
-              vdec_msg->msgdata.output_frame.time_stamp = omx->prev_frame_ts + omx->frame_interval;
-            else if ((vdec_msg->msgdata.output_frame.time_stamp - omx->prev_frame_ts) < omx->frame_interval)
-            {
-              omx->frame_interval = vdec_msg->msgdata.output_frame.time_stamp - omx->prev_frame_ts;
-              omx->frame_rate = 1e6 / omx->frame_interval;
-              DEBUG_PRINT_HIGH("\n[OMX_VDEC] frame_interval(%u) frame_rate(%u)", omx->frame_interval, omx->frame_rate);
-            }
-          }
-          omx->prev_frame_ts = vdec_msg->msgdata.output_frame.time_stamp;
-          omx->valid_prev_ts = true;
-        }
-
         omxhdr->nFilledLen = vdec_msg->msgdata.output_frame.len;
         omxhdr->nOffset = vdec_msg->msgdata.output_frame.offset;
         omxhdr->nTimeStamp = vdec_msg->msgdata.output_frame.time_stamp;
-        omxhdr->nFlags = (vdec_msg->msgdata.output_frame.flags & 0x01);
-
-        output_respbuf = (struct vdec_output_frameinfo *)\
+        omxhdr->nFlags = vdec_msg->msgdata.output_frame.flags;
+        output_respbuf = (struct vdec_output_frameinfo *)
                           omxhdr->pOutputPortPrivate;
-        output_respbuf->framesize.bottom = \
+        output_respbuf->framesize.bottom =
           vdec_msg->msgdata.output_frame.framesize.bottom;
-        output_respbuf->framesize.left = \
+        output_respbuf->framesize.left =
           vdec_msg->msgdata.output_frame.framesize.left;
-        output_respbuf->framesize.right = \
+        output_respbuf->framesize.right =
           vdec_msg->msgdata.output_frame.framesize.right;
-        output_respbuf->framesize.top = \
+        output_respbuf->framesize.top =
           vdec_msg->msgdata.output_frame.framesize.top;
         output_respbuf->len = vdec_msg->msgdata.output_frame.len;
         output_respbuf->offset = vdec_msg->msgdata.output_frame.offset;
         output_respbuf->time_stamp = vdec_msg->msgdata.output_frame.time_stamp;
         output_respbuf->flags = vdec_msg->msgdata.output_frame.flags;
 
-        /*Use buffer case*/
         if (omx->output_use_buffer)
-        {
-          if (vdec_msg->msgdata.output_frame.len <= omxhdr->nAllocLen)
-          {
-            memcpy ( omxhdr->pBuffer,
-                     (vdec_msg->msgdata.output_frame.bufferaddr +
-                      vdec_msg->msgdata.output_frame.offset),
-                      vdec_msg->msgdata.output_frame.len );
-          }
-          else
-          {
-            omxhdr->nFilledLen = 0;
-          }
-        }
+          memcpy ( omxhdr->pBuffer,
+                   (vdec_msg->msgdata.output_frame.bufferaddr +
+                    vdec_msg->msgdata.output_frame.offset),
+                    vdec_msg->msgdata.output_frame.len );
       }
       else
-      {
         omxhdr->nFilledLen = 0;
-      }
-
+      omx->post_event ((unsigned int)omxhdr, vdec_msg->status_code,
+                       OMX_COMPONENT_GENERATE_FBD);
     }
+    else if (vdec_msg->msgdata.output_frame.flags & OMX_BUFFERFLAG_EOS)
+      omx->post_event (NULL, vdec_msg->status_code,
+                       OMX_COMPONENT_GENERATE_EOS_DONE);
     else
-    {
-       omxhdr = NULL;
-       vdec_msg->status_code = VDEC_S_EFATAL;
-    }
-
-    DEBUG_PRINT_LOW("\n Driver returned a output Buffer status %d",
-                       vdec_msg->status_code);
-    omx->post_event ((unsigned int)omxhdr,vdec_msg->status_code,
-                     OMX_COMPONENT_GENERATE_FBD);
+      omx->post_event (NULL, vdec_msg->status_code,
+                       OMX_COMPONENT_GENERATE_HARDWARE_ERROR);
     break;
   case VDEC_MSG_EVT_CONFIG_CHANGED:
     DEBUG_PRINT_HIGH("\n Port settings changed");
-    omx->omx_vdec_check_port_settings();
-    omx->execute_omx_flush(OMX_CORE_OUTPUT_PORT_INDEX);
     omx->post_event ((unsigned int)omxhdr,vdec_msg->status_code,
                      OMX_COMPONENT_GENERATE_PORT_RECONFIG);
     break;
@@ -5841,7 +5499,7 @@ OMX_ERRORTYPE omx_vdec::empty_this_buffer_proxy_arbitrary (
   DEBUG_PRINT_LOW("\n ETBProxyArb: nFilledLen %u, flags %d, timestamp %u",
         buffer->nFilledLen, buffer->nFlags, (unsigned)buffer->nTimeStamp);
 
-  if( input_flush_progress == true || m_ineos_reached == 1)
+  if( input_flush_progress == true )
   {
     DEBUG_PRINT_LOW("\n Flush in progress return buffer ");
     m_cb.EmptyBufferDone (hComp,m_app_data,buffer);
@@ -6006,7 +5664,7 @@ OMX_ERRORTYPE omx_vdec::push_input_sc_codec(OMX_HANDLETYPE hComp)
 
   if (psource_frame->nFilledLen == 0)
   {
-    if ((psource_frame->nFlags & 0x01) && generate_eos)
+    if ((psource_frame->nFlags & OMX_BUFFERFLAG_EOS) && generate_eos)
     {
       if (pdest_frame)
       {
@@ -6086,7 +5744,7 @@ OMX_ERRORTYPE omx_vdec::push_input_h264 (OMX_HANDLETYPE hComp)
     }
   }
 
-  if(psource_frame->nFlags & 0x01)
+  if(psource_frame->nFlags & OMX_BUFFERFLAG_EOS)
   {
     DEBUG_PRINT_LOW("\n EOS rxd!! No parsing required");
     skip_parsing = OMX_TRUE;
@@ -6142,9 +5800,7 @@ OMX_ERRORTYPE omx_vdec::push_input_h264 (OMX_HANDLETYPE hComp)
       else
       {
         DEBUG_PRINT_LOW("\n Parsed New NAL Length = %d",h264_scratch.nFilledLen);
-
-        m_frame_parser.mutils->isNewFrame(h264_scratch.pBuffer,
-            h264_scratch.nFilledLen,0,isNewFrame);
+        m_frame_parser.mutils->isNewFrame(&h264_scratch, 0, isNewFrame, &extradata_parser);
         nal_count++;
 
         if (!isNewFrame)
@@ -6233,7 +5889,7 @@ OMX_ERRORTYPE omx_vdec::push_input_h264 (OMX_HANDLETYPE hComp)
   {
     DEBUG_PRINT_LOW("\n Buffer Consumed return source %p back to client",psource_frame);
 
-    if (psource_frame->nFlags & 0x01)
+    if (psource_frame->nFlags & OMX_BUFFERFLAG_EOS)
     {
       if (pdest_frame)
       {
@@ -6295,8 +5951,9 @@ OMX_ERRORTYPE omx_vdec::push_input_vc1 (OMX_HANDLETYPE hComp)
     OMX_U32 partial_frame = 1;
     OMX_U32 buf_len, dest_len;
 
-    if(frame_count == 0)
+    if(first_frame == 0)
     {
+        first_frame = 1;
         DEBUG_PRINT_LOW("\nFirst i/p buffer for VC1 arbitrary bytes\n");
         if(!m_vendor_config.pData)
         {
@@ -6370,9 +6027,459 @@ bool omx_vdec::align_pmem_buffers(int pmem_fd, OMX_U32 buffer_size,
   }
   if (ioctl(pmem_fd, PMEM_ALLOCATE_ALIGNED, &allocation) < 0)
   {
-    DEBUG_PRINT_ERROR("\n Aligment failed with pmem driver");
+    DEBUG_PRINT_ERROR("\n Aligment(%u) failed with pmem driver Sz(%lu)",
+      allocation.align, allocation.size);
     return false;
   }
   return true;
 }
 
+void omx_vdec::free_output_buffer_header()
+{
+  DEBUG_PRINT_HIGH("\n ALL output buffers are freed/released");
+  output_use_buffer = false;
+  ouput_egl_buffers = false;
+  if (m_out_mem_ptr)
+  {
+    free (m_out_mem_ptr);
+    m_out_mem_ptr = NULL;
+  }
+  if (drv_ctx.ptr_respbuffer)
+  {
+    free (drv_ctx.ptr_respbuffer);
+    drv_ctx.ptr_respbuffer = NULL;
+  }
+  if (drv_ctx.ptr_outputbuffer)
+  {
+    free (drv_ctx.ptr_outputbuffer);
+    drv_ctx.ptr_outputbuffer = NULL;
+  }
+}
+
+void omx_vdec::free_input_buffer_header()
+{
+    input_use_buffer = false;
+    if (arbitrary_bytes)
+    {
+      if (m_frame_parser.mutils)
+      {
+        DEBUG_PRINT_LOW("\n Free utils parser");
+        delete (m_frame_parser.mutils);
+        m_frame_parser.mutils = NULL;
+      }
+
+      if (m_inp_heap_ptr)
+      {
+        DEBUG_PRINT_LOW("\n Free input Heap Pointer");
+        free (m_inp_heap_ptr);
+        m_inp_heap_ptr = NULL;
+      }
+
+      if (m_phdr_pmem_ptr)
+      {
+        DEBUG_PRINT_LOW("\n Free input pmem header Pointer");
+        free (m_phdr_pmem_ptr);
+        m_phdr_pmem_ptr = NULL;
+      }
+    }
+    if (m_inp_mem_ptr)
+    {
+      DEBUG_PRINT_LOW("\n Free input pmem Pointer area");
+      free (m_inp_mem_ptr);
+      m_inp_mem_ptr = NULL;
+    }
+    if (drv_ctx.ptr_inputbuffer)
+    {
+      DEBUG_PRINT_LOW("\n Free Driver Context pointer");
+      free (drv_ctx.ptr_inputbuffer);
+      drv_ctx.ptr_inputbuffer = NULL;
+    }
+}
+
+OMX_ERRORTYPE omx_vdec::get_buffer_req(vdec_allocatorproperty *buffer_prop, bool verify_extradata)
+{
+  struct vdec_ioctl_msg ioctl_msg = {NULL, NULL};
+  OMX_ERRORTYPE eRet = OMX_ErrorNone;
+  unsigned int buf_size = 0, extra_data_size = 0;
+  DEBUG_PRINT_LOW("GetBufReq IN: ActCnt(%d) Size(%d)",
+    buffer_prop->actualcount, buffer_prop->buffer_size);
+  ioctl_msg.in = NULL;
+  ioctl_msg.out = buffer_prop;
+  if (ioctl (drv_ctx.video_driver_fd, VDEC_IOCTL_GET_BUFFER_REQ,
+      (void*)&ioctl_msg) < 0)
+  {
+    DEBUG_PRINT_ERROR("Requesting buffer requirements failed");
+    eRet = OMX_ErrorInsufficientResources;
+  }
+  else
+  {
+    if (verify_extradata)
+    {
+      if (drv_ctx.decoder_format == VDEC_CODECTYPE_H264) //Space for SEI extradata 
+      {
+        extra_data_size += (sizeof(OMX_OTHER_EXTRADATATYPE) +
+                            sizeof(OMX_QCOM_EXTRADATA_FRAMEINFO) + 3)&(~3);
+      }
+      if (drv_ctx.interlace != VDEC_InterlaceFrameProgressive) //Space for interlace extradata
+      {
+        DEBUG_PRINT_HIGH("Interlace format required! (%x)", drv_ctx.interlace);
+        extra_data_size += (sizeof(OMX_OTHER_EXTRADATATYPE) +
+                            sizeof(OMX_STREAMINTERLACEFORMAT) + 3)&(~3);
+      }
+    }
+    buf_size = buffer_prop->buffer_size;
+    if (extra_data_size)
+    {
+      extra_data_size += sizeof(OMX_OTHER_EXTRADATATYPE); //Space for terminator
+      buf_size = ((buf_size + 3)&(~3)); //Align extradata start address to 64Bit
+    }
+    buf_size += extra_data_size;
+    buf_size = (buf_size + buffer_prop->alignment - 1)&(~(buffer_prop->alignment - 1));
+    DEBUG_PRINT_LOW("GetBufReq UPDATE: ActCnt(%d) Size(%d) BufSize(%d)",
+      buffer_prop->actualcount, buffer_prop->buffer_size, buf_size);
+    if (in_reconfig) // BufReq will be set to driver when port is disabled
+      buffer_prop->buffer_size = buf_size;
+    else if (buf_size != buffer_prop->buffer_size)
+    {
+      buffer_prop->buffer_size = buf_size;
+      eRet = set_buffer_req(buffer_prop);
+    }
+  }
+  DEBUG_PRINT_LOW("GetBufReq OUT: ActCnt(%d) Size(%d)",
+    buffer_prop->actualcount, buffer_prop->buffer_size);
+  return eRet;
+}
+
+OMX_ERRORTYPE omx_vdec::set_buffer_req(vdec_allocatorproperty *buffer_prop)
+{
+  struct vdec_ioctl_msg ioctl_msg = {NULL, NULL};
+  OMX_ERRORTYPE eRet = OMX_ErrorNone;
+  unsigned buf_size = 0;
+  DEBUG_PRINT_LOW("SetBufReq IN: ActCnt(%d) Size(%d)",
+    buffer_prop->actualcount, buffer_prop->buffer_size);
+  buf_size = (buffer_prop->buffer_size + buffer_prop->alignment - 1)&(~(buffer_prop->alignment - 1));
+  if (buf_size != buffer_prop->buffer_size)
+  {
+    DEBUG_PRINT_ERROR("Buffer size alignment error: Requested(%d) Required(%d)",
+      buffer_prop->buffer_size, buf_size);
+    eRet = OMX_ErrorBadParameter;
+  }
+  else
+  {
+    ioctl_msg.in = buffer_prop;
+    ioctl_msg.out = NULL;
+    if (ioctl (drv_ctx.video_driver_fd, VDEC_IOCTL_SET_BUFFER_REQ,
+           (void*)&ioctl_msg) < 0)
+    {
+      DEBUG_PRINT_ERROR("Setting buffer requirements failed");
+      eRet = OMX_ErrorInsufficientResources;
+    }
+  }
+  return eRet;
+}
+
+OMX_ERRORTYPE omx_vdec::start_port_reconfig()
+{
+  struct vdec_ioctl_msg ioctl_msg = {NULL, NULL};
+  struct vdec_picsize vid_res;
+  OMX_ERRORTYPE eRet = OMX_ErrorNone;
+  ioctl_msg.in = NULL;
+  ioctl_msg.out = &vid_res;
+  if (ioctl(drv_ctx.video_driver_fd, VDEC_IOCTL_GET_PICRES, &ioctl_msg))
+  {
+    DEBUG_PRINT_ERROR("Error VDEC_IOCTL_GET_PICRES");
+    eRet = OMX_ErrorHardware;
+  }
+  else
+  {
+    ioctl_msg.out = &drv_ctx.interlace;
+    if (ioctl(drv_ctx.video_driver_fd, VDEC_IOCTL_GET_INTERLACE_FORMAT, &ioctl_msg))
+    {
+      DEBUG_PRINT_ERROR("Error VDEC_IOCTL_GET_INTERLACE_FORMAT");
+      eRet = OMX_ErrorHardware;
+    }
+    else
+    {
+      in_reconfig = true;
+      op_buf_rcnfg.buffer_type = VDEC_BUFFER_TYPE_OUTPUT;
+      eRet = get_buffer_req(&op_buf_rcnfg, true);
+      if (eRet == OMX_ErrorNone &&
+         (vid_res.frame_height != drv_ctx.video_resolution.frame_height ||
+          vid_res.frame_width != drv_ctx.video_resolution.frame_width ||
+          vid_res.stride != drv_ctx.video_resolution.stride ||
+          vid_res.scan_lines != drv_ctx.video_resolution.scan_lines ||
+          op_buf_rcnfg.actualcount > drv_ctx.op_buf.actualcount ||
+          op_buf_rcnfg.buffer_size > drv_ctx.op_buf.buffer_size))
+        drv_ctx.video_resolution = vid_res;
+      else
+      // Reconfig issued for interlace, current buffer requirements are good
+      // enough for the extradata required, no reconfig from client required.
+        in_reconfig = false;
+    }
+  }
+  return eRet;
+}
+
+OMX_ERRORTYPE omx_vdec::allocate_output_headers()
+{
+  OMX_ERRORTYPE eRet = OMX_ErrorNone;
+  OMX_BUFFERHEADERTYPE *bufHdr = NULL;
+  unsigned i= 0;
+
+  if(!m_out_mem_ptr) {
+    DEBUG_PRINT_HIGH("\n Use o/p buffer case - Header List allocation");
+    int nBufHdrSize        = 0;
+    int nPlatformEntrySize = 0;
+    int nPlatformListSize  = 0;
+    int nPMEMInfoSize = 0;
+    OMX_QCOM_PLATFORM_PRIVATE_LIST      *pPlatformList;
+    OMX_QCOM_PLATFORM_PRIVATE_ENTRY     *pPlatformEntry;
+    OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *pPMEMInfo;
+
+    DEBUG_PRINT_LOW("Setting First Output Buffer(%d)\n",
+      drv_ctx.op_buf.actualcount);
+    nBufHdrSize        = drv_ctx.op_buf.actualcount *
+                         sizeof(OMX_BUFFERHEADERTYPE);
+
+    nPMEMInfoSize      = drv_ctx.op_buf.actualcount *
+                         sizeof(OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO);
+    nPlatformListSize  = drv_ctx.op_buf.actualcount *
+                         sizeof(OMX_QCOM_PLATFORM_PRIVATE_LIST);
+    nPlatformEntrySize = drv_ctx.op_buf.actualcount *
+                         sizeof(OMX_QCOM_PLATFORM_PRIVATE_ENTRY);
+
+    DEBUG_PRINT_LOW("TotalBufHdr %d BufHdrSize %d PMEM %d PL %d\n",nBufHdrSize,
+                         sizeof(OMX_BUFFERHEADERTYPE),
+                         nPMEMInfoSize,
+                         nPlatformListSize);
+    DEBUG_PRINT_LOW("PE %d bmSize %d \n",nPlatformEntrySize,
+                         m_out_bm_count);
+    m_out_mem_ptr = (OMX_BUFFERHEADERTYPE  *)calloc(nBufHdrSize,1);
+    // Alloc mem for platform specific info
+    char *pPtr=NULL;
+    pPtr = (char*) calloc(nPlatformListSize + nPlatformEntrySize +
+                                     nPMEMInfoSize,1);
+    drv_ctx.ptr_outputbuffer = (struct vdec_bufferpayload *) \
+      calloc (sizeof(struct vdec_bufferpayload),
+      drv_ctx.op_buf.actualcount);
+    drv_ctx.ptr_respbuffer = (struct vdec_output_frameinfo  *)\
+      calloc (sizeof (struct vdec_output_frameinfo),
+      drv_ctx.op_buf.actualcount);
+
+    if(m_out_mem_ptr && pPtr && drv_ctx.ptr_outputbuffer
+       && drv_ctx.ptr_respbuffer)
+    {
+      bufHdr          =  m_out_mem_ptr;
+      m_platform_list = (OMX_QCOM_PLATFORM_PRIVATE_LIST *)(pPtr);
+      m_platform_entry= (OMX_QCOM_PLATFORM_PRIVATE_ENTRY *)
+                        (((char *) m_platform_list)  + nPlatformListSize);
+      m_pmem_info     = (OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *)
+                        (((char *) m_platform_entry) + nPlatformEntrySize);
+      pPlatformList   = m_platform_list;
+      pPlatformEntry  = m_platform_entry;
+      pPMEMInfo       = m_pmem_info;
+
+      DEBUG_PRINT_LOW("Memory Allocation Succeeded for OUT port%p\n",m_out_mem_ptr);
+
+      // Settting the entire storage nicely
+      DEBUG_PRINT_LOW("bHdr %p OutMem %p PE %p\n",bufHdr,
+                      m_out_mem_ptr,pPlatformEntry);
+      DEBUG_PRINT_LOW(" Pmem Info = %p \n",pPMEMInfo);
+      for(i=0; i < drv_ctx.op_buf.actualcount ; i++)
+      {
+        bufHdr->nSize              = sizeof(OMX_BUFFERHEADERTYPE);
+        bufHdr->nVersion.nVersion  = OMX_SPEC_VERSION;
+        // Set the values when we determine the right HxW param
+        bufHdr->nAllocLen          = 0;
+        bufHdr->nFilledLen         = 0;
+        bufHdr->pAppPrivate        = NULL;
+        bufHdr->nOutputPortIndex   = OMX_CORE_OUTPUT_PORT_INDEX;
+        pPlatformEntry->type       = OMX_QCOM_PLATFORM_PRIVATE_PMEM;
+        pPlatformEntry->entry      = pPMEMInfo;
+        // Initialize the Platform List
+        pPlatformList->nEntries    = 1;
+        pPlatformList->entryList   = pPlatformEntry;
+        // Keep pBuffer NULL till vdec is opened
+        bufHdr->pBuffer            = NULL;
+        pPMEMInfo->offset          =  0;
+        pPMEMInfo->pmem_fd = 0;
+        bufHdr->pPlatformPrivate = pPlatformList;
+        drv_ctx.ptr_outputbuffer[i].pmem_fd = -1;
+        /*Create a mapping between buffers*/
+        bufHdr->pOutputPortPrivate = &drv_ctx.ptr_respbuffer[i];
+        drv_ctx.ptr_respbuffer[i].client_data = (void *) \
+                                            &drv_ctx.ptr_outputbuffer[i];
+        // Move the buffer and buffer header pointers
+        bufHdr++;
+        pPMEMInfo++;
+        pPlatformEntry++;
+        pPlatformList++;
+      }
+    }
+    else
+    {
+      DEBUG_PRINT_ERROR("Output buf mem alloc failed[0x%x][0x%x]\n",\
+                                        m_out_mem_ptr, pPtr);
+      if(m_out_mem_ptr)
+      {
+        free(m_out_mem_ptr);
+        m_out_mem_ptr = NULL;
+      }
+      if(pPtr)
+      {
+        free(pPtr);
+        pPtr = NULL;
+      }
+      if(drv_ctx.ptr_outputbuffer)
+      {
+        free(drv_ctx.ptr_outputbuffer);
+        drv_ctx.ptr_outputbuffer = NULL;
+      }
+      if(drv_ctx.ptr_respbuffer)
+      {
+        free(drv_ctx.ptr_respbuffer);
+        drv_ctx.ptr_respbuffer = NULL;
+      }
+      eRet =  OMX_ErrorInsufficientResources;
+    }
+  } else {
+    eRet =  OMX_ErrorInsufficientResources;
+  }
+  return eRet;
+}
+
+void omx_vdec::complete_pending_buffer_done_cbs()
+{
+  unsigned p1;
+  unsigned p2;
+  unsigned ident;
+  omx_cmd_queue tmp_q, pending_bd_q;
+  pthread_mutex_lock(&m_lock);
+  // pop all pending GENERATE FDB from ftb queue
+  while (m_ftb_q.m_size)
+  {
+    m_ftb_q.pop_entry(&p1,&p2,&ident);
+    if(ident == OMX_COMPONENT_GENERATE_FBD)
+    {
+      pending_bd_q.insert_entry(p1,p2,ident);
+    }
+    else
+    {
+      tmp_q.insert_entry(p1,p2,ident);
+    }
+  }
+  //return all non GENERATE FDB to ftb queue
+  while(tmp_q.m_size)
+  {
+    tmp_q.pop_entry(&p1,&p2,&ident);
+    m_ftb_q.insert_entry(p1,p2,ident);
+  }
+  // pop all pending GENERATE EDB from etb queue
+  while (m_etb_q.m_size)
+  {
+    m_etb_q.pop_entry(&p1,&p2,&ident);
+    if(ident == OMX_COMPONENT_GENERATE_EBD)
+    {
+      pending_bd_q.insert_entry(p1,p2,ident);
+    }
+    else
+    {
+      tmp_q.insert_entry(p1,p2,ident);
+    }
+  }
+  //return all non GENERATE FDB to etb queue
+  while(tmp_q.m_size)
+  {
+    tmp_q.pop_entry(&p1,&p2,&ident);
+    m_etb_q.insert_entry(p1,p2,ident);
+  }
+  pthread_mutex_unlock(&m_lock);
+  // process all pending buffer dones
+  while(pending_bd_q.m_size)
+  {
+    pending_bd_q.pop_entry(&p1,&p2,&ident);
+    switch(ident)
+    {
+      case OMX_COMPONENT_GENERATE_EBD:
+        if(empty_buffer_done(&m_cmp, (OMX_BUFFERHEADERTYPE *)p1) != OMX_ErrorNone)
+        {
+          DEBUG_PRINT_ERROR("\nERROR: empty_buffer_done() failed!\n");
+          omx_report_error ();
+        }
+        break;
+
+      case OMX_COMPONENT_GENERATE_FBD:
+        if(fill_buffer_done(&m_cmp, (OMX_BUFFERHEADERTYPE *)p1) != OMX_ErrorNone )
+        {
+          DEBUG_PRINT_ERROR("\nERROR: fill_buffer_done() failed!\n");
+          omx_report_error ();
+        }
+        break;
+    }
+  }
+}
+
+void omx_vdec::set_frame_rate(OMX_S64 act_timestamp, bool min_delta)
+{
+  OMX_U32 new_frame_interval = 0;
+  struct vdec_ioctl_msg ioctl_msg = {NULL, NULL};
+  bool set_fps = false;
+  if (VALID_TS(act_timestamp) && VALID_TS(prev_ts) && act_timestamp != prev_ts)
+  {
+    new_frame_interval = (act_timestamp > prev_ts)?
+                          act_timestamp - prev_ts :
+                          prev_ts - act_timestamp;
+    if (min_delta)
+      set_fps = (new_frame_interval < frm_int || frm_int == 0);
+    else
+      set_fps = (new_frame_interval < frm_int_bot || new_frame_interval > frm_int_top || frm_int == 0);
+    if (set_fps)
+    {
+      frm_int = new_frame_interval;
+      frm_int_top = (frm_int >= 200e3)? 1e6 : (200e3 * frm_int) / (200e3 - frm_int);
+      frm_int_bot = (200e3 * frm_int) / (200e3 + frm_int);
+      drv_ctx.frame_rate.fps_numerator = 1e6;
+      drv_ctx.frame_rate.fps_denominator = frm_int;
+      DEBUG_PRINT_HIGH("set_frame_rate: frm_int(%u) fint_bot(%u) fint_top(%u) fps(%f)",
+                       frm_int, frm_int_bot, frm_int_top,
+                       drv_ctx.frame_rate.fps_numerator /
+                       (float)drv_ctx.frame_rate.fps_denominator);
+      ioctl_msg.in = &drv_ctx.frame_rate;
+      if (ioctl (drv_ctx.video_driver_fd, VDEC_IOCTL_SET_FRAME_RATE,
+                (void*)&ioctl_msg) < 0)
+      {
+        DEBUG_PRINT_ERROR("Setting frame rate failed");
+      }
+    }
+  }
+  prev_ts = act_timestamp;
+}
+
+void omx_vdec::adjust_timestamp(OMX_S64 &act_timestamp)
+{
+  if (rst_prev_ts && VALID_TS(act_timestamp))
+  {
+    prev_ts = act_timestamp;
+    rst_prev_ts = false;
+  }
+  else if (VALID_TS(prev_ts))
+  {
+    bool codec_cond = (drv_ctx.decoder_format == VDEC_CODECTYPE_DIVX_5)?
+                      (!VALID_TS(act_timestamp) || act_timestamp <= prev_ts) :
+                      (!VALID_TS(act_timestamp) || act_timestamp == prev_ts);
+    if(frm_int > 0 && codec_cond)
+    {
+      DEBUG_PRINT_LOW("adjust_timestamp: original ts[%lld]", act_timestamp);
+      act_timestamp = prev_ts + frm_int;
+      DEBUG_PRINT_LOW("adjust_timestamp: predicted ts[%lld]", act_timestamp);
+      prev_ts = act_timestamp;
+    }
+    else
+      set_frame_rate(act_timestamp, true);
+  }
+  else if (frm_int > 0)           // In this case the frame rate was set along
+  {                               // with the port definition, start ts with 0
+    act_timestamp = prev_ts = 0;  // and correct if a valid ts is received.
+    rst_prev_ts = true;
+  }
+}

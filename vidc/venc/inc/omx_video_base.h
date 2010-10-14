@@ -89,6 +89,7 @@ public:
 #define DEBUG_PRINT_HIGH
 #define DEBUG_PRINT_ERROR
 #endif // _ANDROID_
+
 //////////////////////////////////////////////////////////////////////////////
 //                       Module specific globals
 //////////////////////////////////////////////////////////////////////////////
@@ -411,7 +412,7 @@ public:
                    unsigned int p2,
                    unsigned int id
                  );
-
+  OMX_ERRORTYPE get_supported_profile_level(OMX_VIDEO_PARAM_PROFILELEVELTYPE *profileLevelType);
   inline void omx_report_error ()
   {
     m_state = OMX_StateInvalid;
@@ -468,6 +469,9 @@ public:
   OMX_CONFIG_INTRAREFRESHVOPTYPE m_sConfigIntraRefreshVOP;
   OMX_VIDEO_PARAM_QUANTIZATIONTYPE m_sSessionQuantization;
   OMX_VIDEO_PARAM_AVCSLICEFMO m_sAVCSliceFMO;
+  QOMX_VIDEO_INTRAPERIODTYPE m_sIntraperiod;
+  OMX_VIDEO_PARAM_ERRORCORRECTIONTYPE m_sErrorCorrection;
+  OMX_VIDEO_PARAM_INTRAREFRESHTYPE m_sIntraRefresh;
 
   // fill this buffer queue
   omx_cmd_queue         m_ftb_q;

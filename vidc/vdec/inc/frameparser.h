@@ -73,7 +73,7 @@ public:
 		                        OMX_BUFFERHEADERTYPE *dest ,
 							              OMX_U32 *partialframe);
   void flush ();
-  void update_metadata (unsigned int time_stamp ,unsigned int flags);
+  void update_metadata (OMX_S64 time_stamp ,unsigned int flags);
 	 frame_parse ();
 	~frame_parse ();
 
@@ -83,13 +83,14 @@ private:
    unsigned char *start_code;
    unsigned char *mask_code;
    unsigned char last_byte_h263;
+   unsigned char last_byte;
 
    /*Variables for NAL Length Parsing*/
    enum state_nal_parse state_nal;
    unsigned int nal_length;
    unsigned int accum_length;
    unsigned int bytes_tobeparsed;
-   unsigned int time_stamp;
+   OMX_S64 time_stamp;
    unsigned int flags;
 };
 

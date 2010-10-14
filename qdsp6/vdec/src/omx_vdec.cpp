@@ -1149,7 +1149,7 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
    }
    else
    {
-       QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR, "OMX_VDEC:: Comp Init failed in \
+       QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED, "OMX_VDEC:: Comp Init failed in \
            getting value for the Android property [persist.omxvideo.arb-bytes]");
    }
 
@@ -1162,7 +1162,7 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
    }
    else
    {
-       QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR, "OMX_VDEC:: Comp Init failed in \
+       QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED, "OMX_VDEC:: Comp Init failed in \
            getting value for the Android property [persist.omxvideo.arb-bytes-vc1]");
    }
 
@@ -1175,7 +1175,7 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
    }
    else
    {
-       QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR, "OMX_VDEC:: Comp Init failed in \
+       QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED, "OMX_VDEC:: Comp Init failed in \
            getting value for the Android property [persist.omxvideo.accsubframe]");
    }
 #endif
@@ -2000,7 +2000,7 @@ bool omx_vdec::execute_output_flush(void)
              Dequeue();
       }
    }
-   if (m_vdec) {
+   if (m_vdec && m_vdec->is_commit_memory) {
       /* . Execute the decoder flush */
       QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
               "\n *** Calling vdec_flush ***  \n");
@@ -2106,8 +2106,8 @@ bool omx_vdec::execute_input_flush(void)
                 pInpBufHdr;
 /* since these buffers are not processed by vdec, below statment should make sure that the
    nFilledLen is not zero, so that client knows that vdec didnt consume the buffer*/
-            m_extra_buf_info[i].arbitrarybytesInput->nOffset=
-               m_extra_buf_info[i].arbitrarybytesInput->nFilledLen;
+            m_extra_buf_info[index].arbitrarybytesInput->nOffset=
+               m_extra_buf_info[index].arbitrarybytesInput->nFilledLen;
             //post_event((unsigned)&m_vdec_cfg,(unsigned)pInpBufHdr,OMX_COMPONENT_GENERATE_BUFFER_DONE);
          }
          for (i = 0; i < m_inp_buf_count; i++) {
@@ -2318,15 +2318,7 @@ OMX_ERRORTYPE omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE hComp,
                portDefn->nBufferCountMin =
                    m_out_buf_count;
             }
-            extraDataSize = getExtraDataSize();
-            if (m_color_format == QOMX_COLOR_FormatYVU420PackedSemiPlanar32m4ka) {
-               portDefn->nBufferSize = (m_port_width * m_port_height + 4095) & ~4095;
-               chroma_height = ((m_port_height >> 1) + 31) & ~31;
-               chroma_width = 2 * ((m_port_width >> 1) + 31) & ~31;
-               portDefn->nBufferSize += (chroma_height * chroma_width) + extraDataSize;
-            } else {
-               portDefn->nBufferSize = m_port_height * m_port_width * 3/2  + extraDataSize;
-            }
+            portDefn->nBufferSize = get_output_buffer_size();
             portDefn->format.video.eColorFormat =
                 m_color_format;
             portDefn->format.video.eCompressionFormat =
@@ -2601,7 +2593,17 @@ OMX_ERRORTYPE omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE hComp,
                 if (profileLevelType->nProfileIndex == 0)
                 {
                    profileLevelType->eProfile = OMX_VIDEO_AVCProfileBaseline;
-                   profileLevelType->eLevel   = OMX_VIDEO_AVCLevel31;
+                   profileLevelType->eLevel   = OMX_VIDEO_AVCLevel32;
+                }
+                else if (profileLevelType->nProfileIndex == 1)
+                {
+                   profileLevelType->eProfile = OMX_VIDEO_AVCProfileMain;
+                   profileLevelType->eLevel   = OMX_VIDEO_AVCLevel32;
+                }
+                else if (profileLevelType->nProfileIndex == 2)
+                {
+                   profileLevelType->eProfile = OMX_VIDEO_AVCProfileHigh;
+                   profileLevelType->eLevel   = OMX_VIDEO_AVCLevel32;
                 }
                 else
                 {
@@ -2617,7 +2619,7 @@ OMX_ERRORTYPE omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE hComp,
                 if (profileLevelType->nProfileIndex == 0)
                 {
                    profileLevelType->eProfile = OMX_VIDEO_H263ProfileBaseline;
-                   profileLevelType->eLevel   = OMX_VIDEO_H263Level60;
+                   profileLevelType->eLevel   = OMX_VIDEO_H263Level30;
                 }
                 else
                 {
@@ -2631,6 +2633,11 @@ OMX_ERRORTYPE omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE hComp,
              else if (!strncmp(m_vdec_cfg.kind, "OMX.qcom.video.decoder.mpeg4",OMX_MAX_STRINGNAME_SIZE))
              {
                 if (profileLevelType->nProfileIndex == 0)
+                {
+                   profileLevelType->eProfile = OMX_VIDEO_MPEG4ProfileSimple;
+                   profileLevelType->eLevel   = OMX_VIDEO_MPEG4Level4a;
+                }
+                else if (profileLevelType->nProfileIndex == 1)
                 {
                    profileLevelType->eProfile = OMX_VIDEO_MPEG4ProfileAdvancedSimple;
                    profileLevelType->eLevel   = OMX_VIDEO_MPEG4Level5;
@@ -3265,6 +3272,7 @@ OMX_ERRORTYPE omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE hComp,
                   "Decoder set to Thumbnail Mode");
                m_vdec_cfg.postProc = FLAG_THUMBNAIL_MODE;
             }
+         break;
       }
 
    default:
@@ -5471,7 +5479,8 @@ OMX_ERRORTYPE omx_vdec::
       m_current_frame->pBuffer = buffer->pBuffer + buffer->nOffset;
       m_current_frame->nOffset = 0;
       m_current_frame->nFilledLen = 0;
-      m_current_frame->nTimeStamp= 0;
+      m_current_frame->nTimeStamp = -1;
+
    }
 
    if (!m_vdec) {
@@ -5825,12 +5834,22 @@ OMX_ERRORTYPE omx_vdec::
             QTV_MSG_PRIO(QTVDIAG_GENERAL,
                     QTVDIAG_PRIO_ERROR,
                     "empty_this_buffer_proxy_subframe_stitching- Bit stream Error send Eventerro\n");
-            m_bInvalidState = true;
-            m_cb.EventHandler(&m_cmp, m_app_data,
-                    OMX_EventError,
-                    OMX_ErrorStreamCorrupt, 0,
-                    NULL);
-            return OMX_ErrorStreamCorrupt;
+
+            /* bitsteam is corrupted beyond improvisation
+             * so moving to invalid state.
+             */
+
+            m_state = OMX_StateInvalid;
+
+            post_event(OMX_EventError,
+                  OMX_ErrorStreamCorrupt,
+                  OMX_COMPONENT_GENERATE_EVENT);
+
+            post_event(OMX_EventError,
+                  OMX_ErrorInvalidState,
+                  OMX_COMPONENT_GENERATE_EVENT);
+
+            return OMX_ErrorInvalidState;
 
          }
       }
@@ -5920,10 +5939,22 @@ OMX_ERRORTYPE omx_vdec::
                else{
                   QTV_MSG_PRIO1(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR,
                           "Frame size too high [%d], Aborting session\n",(m_pcurrent_frame->nFilledLen +buffer->nFilledLen));
-                  m_bInvalidState = true;
-                  m_cb.EventHandler(&m_cmp, m_app_data, OMX_EventError,
-                          OMX_ErrorStreamCorrupt, 0, NULL);
-                  return OMX_ErrorStreamCorrupt;
+                  /* bitsteam is corrupted beyond improvisation
+                   * so moving to invalid state.
+                   */
+
+                  m_state = OMX_StateInvalid;
+
+                  post_event(OMX_EventError,
+                        OMX_ErrorStreamCorrupt,
+                        OMX_COMPONENT_GENERATE_EVENT);
+
+                  post_event(OMX_EventError,
+                        OMX_ErrorInvalidState,
+                        OMX_COMPONENT_GENERATE_EVENT);
+
+                  return OMX_ErrorInvalidState;
+
                }
 
             } else
@@ -6309,6 +6340,13 @@ RETURN VALUE
    unsigned int ret = 0;
    QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
            "omx_vdec::push_pending_buffer_proxy\n");
+
+   if (m_event_port_settings_sent == true) {
+         QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_HIGH,
+                 "push_pending_buffers_proxy - m_event_port_settings_sent == true\n");
+         return 0;
+      }
+
    while (is_pending()) {
       // If both buffers are pending try to push the first one
       int pend_idx = get_first_pending_index();
@@ -6815,7 +6853,8 @@ OMX_ERRORTYPE omx_vdec::component_deinit(OMX_IN OMX_HANDLETYPE hComp) {
      // Clear the strong reference
      m_heap_ptr.clear();
    }
-#endif // _ANDROID_    omx_vdec_free_output_port_memory();
+#endif // _ANDROID_
+omx_vdec_free_output_port_memory();
 
    return OMX_ErrorNone;
 }
@@ -8805,9 +8844,9 @@ OMX_ERRORTYPE omx_vdec::
             }
             dest->nFilledLen += copy_size;
             dest->nFlags = source->nFlags;
-            if(!dest->nTimeStamp)
+            if (-1 == dest->nTimeStamp)
             {
-               dest->nTimeStamp = source->nTimeStamp;
+                dest->nTimeStamp = source->nTimeStamp;
             }
             *isPartialFrame = false;
             m_is_copy_truncated = false;
@@ -9741,7 +9780,7 @@ void omx_vdec::fill_extradata(OMX_INOUT OMX_BUFFERHEADERTYPE * pBufHdr,
    m_dec_width = frameDetails->nDecPicWidth;
    m_dec_height = frameDetails->nDecPicHeight;
 
-   pBufHdr->nFilledLen = m_dec_width * m_dec_height * 3 / 2;
+   pBufHdr->nFilledLen = get_output_buffer_size() - getExtraDataSize();
    addr = (uint32) (pBufHdr->pBuffer + pBufHdr->nFilledLen);
    // align to a 4 byte boundary
    addr = (addr + 3) & (~3);
@@ -9826,6 +9865,7 @@ void omx_vdec::fill_extradata(OMX_INOUT OMX_BUFFERHEADERTYPE * pBufHdr,
       /* (frame->timestamp & SEI_TRIGGER_BIT_VDEC) -> tells if we asked for sei math
        * frame->flags & SEI_TRIGGER_BIT_QDSP) -> dsp is succesfull,if this is zero
        */
+       pExtraCodecData->h264ExtraData.seiTimeStamp = 0;
 
       if(!(frame->timestamp & SEI_TRIGGER_BIT_VDEC) &&
          !(frame->flags & SEI_TRIGGER_BIT_QDSP))
@@ -9839,12 +9879,22 @@ void omx_vdec::fill_extradata(OMX_INOUT OMX_BUFFERHEADERTYPE * pBufHdr,
          /* DSP successfully calculated the time stamp*/
          pExtraCodecData->h264ExtraData.seiTimeStamp =
              frameDetails->calculatedTimeStamp;
+
+         /*this is a internally set by vdec so no need to propagate
+          *it to client
+          */
+         frame->flags &= (~SEI_TRIGGER_BIT_QDSP);
       }
       else if((frame->timestamp & SEI_TRIGGER_BIT_VDEC) &&
          (frame->flags & SEI_TRIGGER_BIT_QDSP))
       {
          /* sei math failure */
          pExtraCodecData->h264ExtraData.seiTimeStamp |=  SEI_TRIGGER_BIT_VDEC;
+
+         /*this is a internally set by vdec so no need to propagate
+          *it to client
+          */
+         frame->flags &= (~SEI_TRIGGER_BIT_QDSP);
       }
 
    } else if (strncmp(m_vdec_cfg.kind, "OMX.qcom.video.decoder.vc1", 26) ==
@@ -9960,3 +10010,4 @@ bool omx_vdec::find_new_frame_ap_vc1(OMX_IN OMX_U8 * buffer,
             "find_new_frame_ap_vc1  %d\n", isNewFrame);
    return true;
 }
+

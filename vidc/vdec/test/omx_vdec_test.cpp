@@ -45,6 +45,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #ifdef _ANDROID_
 #include <binder/MemoryHeapBase.h>
+#include <linux/android_pmem.h>
 
 extern "C"{
 #include<utils/Log.h>
@@ -57,14 +58,7 @@ extern "C"{
                          // the kind of frames packed per buffer and
                          // timestamps adjustments for divx.
 
-#ifdef __DEBUG_DIVX__
-#define DIVX_PRINTF LOGE
 #else
-#define DIVX_PRINTF
-#endif
-
-#else
-#define DIVX_PRINTF printf
 #define DEBUG_PRINT printf
 #define DEBUG_PRINT_ERROR printf
 #endif /* _ANDROID_ */
@@ -79,9 +73,6 @@ extern "C" {
 #include <inttypes.h>
 #include <linux/msm_mdp.h>
 #include <linux/fb.h>
-//#include "qutility.h"
-#include <sys/time.h>
-
 
 /************************************************************************/
 /*              #DEFINES                            */
@@ -109,6 +100,12 @@ extern "C" {
 #define MDP_DEINTERLACE 0x80000000
 
 #define ALLOCATE_BUFFER 0
+#ifdef MAX_RES_720P
+#define PMEM_DEVICE "/dev/pmem_adsp"
+#endif
+#ifdef MAX_RES_1080P
+#define PMEM_DEVICE "/dev/pmem_smipool"
+#endif
 
 /************************************************************************/
 /*              GLOBAL DECLARATIONS                     */
@@ -136,18 +133,21 @@ typedef enum {
 
   FILE_TYPE_START_OF_MP4_SPECIFIC = 20,
   FILE_TYPE_PICTURE_START_CODE = FILE_TYPE_START_OF_MP4_SPECIFIC,
-  FILE_TYPE_DIVX_PACKED_FRAMES,
 
   FILE_TYPE_START_OF_VC1_SPECIFIC = 30,
   FILE_TYPE_RCV = FILE_TYPE_START_OF_VC1_SPECIFIC,
-  FILE_TYPE_VC1
+  FILE_TYPE_VC1,
+
+  FILE_TYPE_START_OF_DIVX_SPECIFIC = 40,
+  FILE_TYPE_DIVX_4_5_6 = FILE_TYPE_START_OF_DIVX_SPECIFIC,
+  FILE_TYPE_DIVX_311
+
 } file_type;
 
 typedef enum {
   GOOD_STATE = 0,
   PORT_SETTING_CHANGE_STATE,
-  ERROR_STATE,
-  INVALID_STATE
+  ERROR_STATE
 } test_status;
 
 typedef enum {
@@ -156,6 +156,11 @@ typedef enum {
   FREE_HANDLE_AT_EXECUTING,
   FREE_HANDLE_AT_PAUSE
 } freeHandle_test;
+
+struct temp_egl {
+    int pmem_fd;
+    int offset;
+};
 
 static int (*Read_Buffer)(OMX_BUFFERHEADERTYPE  *pBufHdr );
 
@@ -166,7 +171,6 @@ int takeYuvLog = 0;
 int displayYuv = 0;
 int displayWindow = 0;
 int realtime_display = 0;
-struct timeval t_avsync={0};
 
 Queue *etb_queue = NULL;
 Queue *fbd_queue = NULL;
@@ -182,7 +186,7 @@ pthread_mutex_t lock;
 pthread_cond_t cond;
 pthread_mutex_t eos_lock;
 pthread_cond_t eos_cond;
-pthread_mutex_t rcfg_lock;
+pthread_mutex_t enable_lock;
 
 sem_t etb_sem;
 sem_t fbd_sem;
@@ -193,6 +197,9 @@ OMX_PARAM_PORTDEFINITIONTYPE portFmt;
 OMX_PORT_PARAM_TYPE portParam;
 OMX_ERRORTYPE error;
 OMX_COLOR_FORMATTYPE color_fmt;
+static bool input_use_buffer = false,output_use_buffer = false;
+QOMX_VIDEO_DECODER_PICTURE_ORDER picture_order;
+
 #ifdef MAX_RES_1080P
 unsigned int color_fmt_type = 1;
 #else
@@ -213,7 +220,10 @@ int overlay_fb(struct OMX_BUFFERHEADERTYPE *pBufHdr);
 void overlay_set();
 void overlay_unset();
 void render_fb(struct OMX_BUFFERHEADERTYPE *pBufHdr);
-
+int disable_output_port();
+int enable_output_port();
+int output_port_reconfig();
+void free_output_buffers();
 /************************************************************************/
 /*              GLOBAL INIT                 */
 /************************************************************************/
@@ -221,6 +231,7 @@ int input_buf_cnt = 0;
 int height =0, width =0;
 int sliceheight = 0, stride = 0;
 int used_ip_buf_cnt = 0;
+unsigned free_op_buf_cnt = 0;
 volatile int event_is_done = 0;
 int ebd_cnt, fbd_cnt;
 int bInputEosReached = 0;
@@ -229,18 +240,16 @@ char in_filename[512];
 char seq_file_name[512];
 unsigned char seq_enabled = 0;
 unsigned char flush_input_progress = 0, flush_output_progress = 0;
-unsigned int cmd_data = 0, etb_count = 0;
-unsigned char out_reconfig_in_progress = 0;
+unsigned cmd_data = ~(unsigned)0, etb_count = 0;
 
 char curr_seq_command[100];
-long int timeStampLfile = 0;
+OMX_S64 timeStampLfile = 0;
 int fps = 30;
 unsigned int timestampInterval = 33333;
-long int lastTimestamp = 0;
 codec_format  codec_format_option;
 file_type     file_type_option;
 freeHandle_test freeHandle_option;
-int nalSize;
+int nalSize = 0;
 int sent_disabled = 0;
 int waitForPortSettingsChanged = 1;
 test_status currentStatus = GOOD_STATE;
@@ -253,7 +262,8 @@ OMX_BUFFERHEADERTYPE  **pInputBufHdrs = NULL;
 OMX_BUFFERHEADERTYPE  **pOutYUVBufHdrs= NULL;
 
 int rcv_v1=0;
-
+static struct temp_egl **p_eglHeaders = NULL;
+static unsigned egl_virt_addr[32];
 /* Performance related variable*/
 //QPERF_INIT(render_fb);
 //QPERF_INIT(client_decode);
@@ -277,14 +287,21 @@ static int Read_Buffer_From_Size_Nal(OMX_BUFFERHEADERTYPE  *pBufHdr);
 static int Read_Buffer_From_RCV_File_Seq_Layer(OMX_BUFFERHEADERTYPE  *pBufHdr);
 static int Read_Buffer_From_RCV_File(OMX_BUFFERHEADERTYPE  *pBufHdr);
 static int Read_Buffer_From_VC1_File(OMX_BUFFERHEADERTYPE  *pBufHdr);
-static int Read_Buffer_From_DivX_File(OMX_BUFFERHEADERTYPE  *pBufHdr);
+static int Read_Buffer_From_DivX_4_5_6_File(OMX_BUFFERHEADERTYPE  *pBufHdr);
+static int Read_Buffer_From_DivX_311_File(OMX_BUFFERHEADERTYPE  *pBufHdr);
 
 static OMX_ERRORTYPE Allocate_Buffer ( OMX_COMPONENTTYPE *dec_handle,
                                        OMX_BUFFERHEADERTYPE  ***pBufHdrs,
                                        OMX_U32 nPortIndex,
                                        long bufCntMin, long bufSize);
 
-static OMX_ERRORTYPE use_buffer(OMX_COMPONENTTYPE      *dec_handle,
+static OMX_ERRORTYPE use_input_buffer(OMX_COMPONENTTYPE      *dec_handle,
+                                OMX_BUFFERHEADERTYPE ***bufferHdr,
+                                OMX_U32              nPortIndex,
+                                OMX_U32              bufSize,
+                                long                 bufcnt);
+
+static OMX_ERRORTYPE use_output_buffer(OMX_COMPONENTTYPE      *dec_handle,
                                 OMX_BUFFERHEADERTYPE ***bufferHdr,
                                 OMX_U32              nPortIndex,
                                 OMX_U32              bufSize,
@@ -303,7 +320,18 @@ static OMX_ERRORTYPE FillBufferDone(OMX_OUT OMX_HANDLETYPE hComponent,
                                     OMX_OUT OMX_BUFFERHEADERTYPE* pBuffer);
 
 static void do_freeHandle_and_clean_up(bool isDueToError);
-
+static bool align_pmem_buffers(int pmem_fd, OMX_U32 buffer_size,
+                                  OMX_U32 alignment);
+static  int clip2(int x)
+    {
+        x = x -1;
+        x = x | x >> 1;
+        x = x | x >> 2;
+        x = x | x >> 4;
+        x = x | x >> 16;
+        x = x + 1;
+        return x;
+    }
 void wait_for_event(void)
 {
     DEBUG_PRINT("Waiting for event\n");
@@ -338,12 +366,11 @@ int get_next_command(FILE *seq_file)
     return 0;
 }
 
-void process_current_command(const char *seq_command)
+int process_current_command(const char *seq_command)
 {
     char *data_str = NULL;
     unsigned int data = 0, bufCnt = 0, i = 0;
     int frameSize;
-    OMX_ERRORTYPE ret;
 
     if(strstr(seq_command, "pause") == seq_command)
     {
@@ -353,10 +380,15 @@ void process_current_command(const char *seq_command)
         printf("\n After frame number %u", data);
         cmd_data = data;
         sem_wait(&seq_sem);
-        printf("\n Sending PAUSE cmd to OMX compt");
-        OMX_SendCommand(dec_handle, OMX_CommandStateSet, OMX_StatePause,0);
-        wait_for_event();
-        printf("\n EventHandler for PAUSE DONE");
+        if (!bOutputEosReached && !bInputEosReached)
+        {
+            printf("\n Sending PAUSE cmd to OMX compt");
+            OMX_SendCommand(dec_handle, OMX_CommandStateSet, OMX_StatePause,0);
+            wait_for_event();
+            printf("\n EventHandler for PAUSE DONE");
+        }
+        else
+            seq_enabled = 0;
     }
     else if(strstr(seq_command, "sleep") == seq_command)
     {
@@ -369,8 +401,8 @@ void process_current_command(const char *seq_command)
     else if(strstr(seq_command, "resume") == seq_command)
     {
         printf("\n\n $$$$$   RESUME    $$$$$");
-        printf("\n Immediate effect", data);
-        printf("\n Sending PAUSE cmd to OMX compt");
+        printf("\n Immediate effect");
+        printf("\n Sending RESUME cmd to OMX compt");
         OMX_SendCommand(dec_handle, OMX_CommandStateSet, OMX_StateExecuting,0);
         wait_for_event();
         printf("\n EventHandler for RESUME DONE");
@@ -383,18 +415,53 @@ void process_current_command(const char *seq_command)
         printf("\n After frame number %u", data);
         cmd_data = data;
         sem_wait(&seq_sem);
-        printf("\n Sending FLUSH cmd to OMX compt");
-        flush_input_progress = 1;
-        flush_output_progress = 1;
-        OMX_SendCommand(dec_handle, OMX_CommandFlush, OMX_ALL, 0);
-        wait_for_event();
-        flush_input_progress = 0;
-        flush_output_progress = 0;
-        printf("\n EventHandler for FLUSH DONE");
-        printf("\n Post EBD_thread flush sem");
-        sem_post(&in_flush_sem);
-        printf("\n Post FBD_thread flush sem");
-        sem_post(&out_flush_sem);
+        if (!bOutputEosReached && !bInputEosReached)
+        {
+            printf("\n Sending FLUSH cmd to OMX compt");
+            flush_input_progress = 1;
+            flush_output_progress = 1;
+            OMX_SendCommand(dec_handle, OMX_CommandFlush, OMX_ALL, 0);
+            wait_for_event();
+            printf("\n EventHandler for FLUSH DONE");
+            printf("\n Post EBD_thread flush sem");
+            sem_post(&in_flush_sem);
+            printf("\n Post FBD_thread flush sem");
+            sem_post(&out_flush_sem);
+        }
+        else
+            seq_enabled = 0;
+    }
+    else if(strstr(seq_command, "disable_op") == seq_command)
+    {
+        printf("\n\n $$$$$   DISABLE OP PORT    $$$$$");
+        data_str = (char*)seq_command + strlen("disable_op") + 1;
+        data = atoi(data_str);
+        printf("\n After frame number %u", data);
+        cmd_data = data;
+        sem_wait(&seq_sem);
+        printf("\n Sending DISABLE OP cmd to OMX compt");
+        if (disable_output_port() != 0)
+        {
+            printf("\n ERROR: While DISABLE OP...");
+            do_freeHandle_and_clean_up(true);
+            return -1;
+        }
+        else
+            printf("\n EventHandler for DISABLE OP");
+    }
+    else if(strstr(seq_command, "enable_op") == seq_command)
+    {
+        printf("\n\n $$$$$   ENABLE OP PORT    $$$$$");
+        data_str = (char*)seq_command + strlen("enable_op") + 1;
+        printf("\n Sending ENABLE OP cmd to OMX compt");
+        if (enable_output_port() != 0)
+        {
+            printf("\n ERROR: While ENABLE OP...");
+            do_freeHandle_and_clean_up(true);
+            return -1;
+        }
+        else
+            printf("\n EventHandler for ENABLE OP");
     }
     else
     {
@@ -402,11 +469,12 @@ void process_current_command(const char *seq_command)
         printf("\n seq_command[%s] is invalid", seq_command);
         seq_enabled = 0;
     }
+    return 0;
 }
 
 void* ebd_thread(void* pArg)
 {
-  while(currentStatus != INVALID_STATE)
+  while(currentStatus != ERROR_STATE)
   {
     int readBytes =0;
     OMX_BUFFERHEADERTYPE* pBuffer = NULL;
@@ -431,27 +499,19 @@ void* ebd_thread(void* pArg)
     pBuffer->nOffset = 0;
     if((readBytes = Read_Buffer(pBuffer)) > 0) {
         pBuffer->nFilledLen = readBytes;
+        DEBUG_PRINT("%s: Timestamp sent(%lld)", __FUNCTION__, pBuffer->nTimeStamp);
         OMX_EmptyThisBuffer(dec_handle,pBuffer);
         etb_count++;
-        if(cmd_data == etb_count)
-        {
-            sem_post(&seq_sem);
-            printf("\n Posted seq_sem");
-        }
     }
     else
     {
         pBuffer->nFlags |= OMX_BUFFERFLAG_EOS;
         bInputEosReached = true;
         pBuffer->nFilledLen = readBytes;
+        DEBUG_PRINT("%s: Timestamp sent(%lld)", __FUNCTION__, pBuffer->nTimeStamp);
         OMX_EmptyThisBuffer(dec_handle,pBuffer);
         DEBUG_PRINT("EBD::Either EOS or Some Error while reading file\n");
         etb_count++;
-        if(cmd_data == etb_count)
-        {
-            sem_post(&seq_sem);
-            printf("\n Posted seq_sem");
-        }
         break;
     }
   }
@@ -460,122 +520,143 @@ void* ebd_thread(void* pArg)
 
 void* fbd_thread(void* pArg)
 {
-  while(currentStatus != INVALID_STATE)
+  long unsigned act_time = 0, display_time = 0, render_time = 5e3, lipsync = 15e3;
+  struct timeval t_avsync = {0, 0}, base_avsync = {0, 0};
+  int canDisplay = 1, contigous_drop_frame = 0, bytes_written = 0, ret = 0;
+  OMX_S64 base_timestamp = 0, lastTimestamp = 0;
+  OMX_BUFFERHEADERTYPE *pBuffer = NULL;
+  while(currentStatus != ERROR_STATE)
   {
-    long current_avsync_time = 0, delta_time = 0;
-    int canDisplay = 1, ret = -1;
-    static int contigous_drop_frame = 0;
-    static long base_avsync_time = 0;
-    static long base_timestamp = 0;
-    long lipsync_time = 250000;
-    int bytes_written = 0;
-    OMX_BUFFERHEADERTYPE *pBuffer;
-
+    DEBUG_PRINT("Inside %s\n", __FUNCTION__);
     if(flush_output_progress)
     {
         DEBUG_PRINT("\n FBD_thread flush wait start");
         sem_wait(&out_flush_sem);
         DEBUG_PRINT("\n FBD_thread flush wait complete");
     }
-
     sem_wait(&fbd_sem);
-    DEBUG_PRINT("Inside %s fbd_cnt[%d] \n", __FUNCTION__, fbd_cnt);
-
-    fbd_cnt++;
+    pthread_mutex_lock(&enable_lock);
+    if (sent_disabled)
+    {
+      pthread_mutex_unlock(&enable_lock);
+      pthread_mutex_lock(&fbd_lock);
+      if (free_op_buf_cnt == portFmt.nBufferCountActual)
+        free_output_buffers();
+      pthread_mutex_unlock(&fbd_lock);
+      continue;
+    }
+    pthread_mutex_unlock(&enable_lock);
     pthread_mutex_lock(&fbd_lock);
-    pBuffer = (OMX_BUFFERHEADERTYPE *) pop(fbd_queue);
+    pBuffer = (OMX_BUFFERHEADERTYPE *)pop(fbd_queue);
     pthread_mutex_unlock(&fbd_lock);
     if (pBuffer == NULL)
     {
       DEBUG_PRINT("Error - No pBuffer to dequeue\n");
       continue;
     }
-
-    /*********************************************
-    Write the output of the decoder to the file.
-    *********************************************/
-
-    if (sent_disabled)
+    else if (pBuffer->nFilledLen > 0)
     {
-       DEBUG_PRINT("Ignoring FillBufferDone\n");
-       continue;
-    }
-
-    DIVX_PRINTF("[DivX] FBD_Ctr[%d] Timestamp[%ld]\n",
-        fbd_cnt, pBuffer->nTimeStamp);
-    if (pBuffer->nTimeStamp != (lastTimestamp + timestampInterval))
-    {
-        DIVX_PRINTF("[DivX] Unexpected timestamp[%ld]! Expected[%ld]\n",
-            pBuffer->nTimeStamp, lastTimestamp + timestampInterval);
-    }
-    lastTimestamp = pBuffer->nTimeStamp;
-
-    if (realtime_display)
-    {
-      if(!gettimeofday(&t_avsync,NULL))
+      fbd_cnt++;
+      DEBUG_PRINT("%s: fbd_cnt(%d) Buf(%p) Timestamp(%lld)",
+        __FUNCTION__, fbd_cnt, pBuffer, pBuffer->nTimeStamp);
+      canDisplay = 1;
+      if (realtime_display)
       {
-         current_avsync_time =(t_avsync.tv_sec*1000000)+t_avsync.tv_usec;
-      }
-
-      if (base_avsync_time != 0)
-      {
-        pthread_mutex_lock(&fbd_lock);
-        delta_time = (current_avsync_time - base_avsync_time) - ((long)pBuffer->nTimeStamp - base_timestamp);
-        if (delta_time < 0 )
+        if (pBuffer->nTimeStamp != (lastTimestamp + timestampInterval))
         {
-          DEBUG_PRINT_ERROR("Sleep %d us. AV Sync time is left behind\n",
-                 -delta_time);
-          usleep(-delta_time);
-          canDisplay = 1;
+            DEBUG_PRINT("Unexpected timestamp[%lld]! Expected[%lld]\n",
+                pBuffer->nTimeStamp, lastTimestamp + timestampInterval);
         }
-        else if ((delta_time>lipsync_time) && (contigous_drop_frame < 6))
+        lastTimestamp = pBuffer->nTimeStamp;
+        gettimeofday(&t_avsync, NULL);
+        if (!base_avsync.tv_sec && !base_avsync.tv_usec)
         {
-          DEBUG_PRINT_ERROR("Error - Drop the frame at the renderer. Video frame with ts %lu usec behind by %ld usec"
-                         ", pBuffer->nFilledLen %u\n",
-                        (unsigned long)pBuffer->nTimeStamp, delta_time, pBuffer->nFilledLen);
-          canDisplay = 0;
-          contigous_drop_frame++;
+          display_time = 0;
+          base_avsync = t_avsync;
+          base_timestamp = pBuffer->nTimeStamp;
+          DEBUG_PRINT("base_avsync Sec(%lu) uSec(%lu) base_timestamp(%lld)",
+              base_avsync.tv_sec, base_avsync.tv_usec, base_timestamp);
         }
         else
         {
-          canDisplay = 1;
+          act_time = (t_avsync.tv_sec - base_avsync.tv_sec) * 1e6
+                     + t_avsync.tv_usec - base_avsync.tv_usec;
+          display_time = pBuffer->nTimeStamp - base_timestamp;
+          DEBUG_PRINT("%s: act_time(%lu) display_time(%lu)",
+              __FUNCTION__, act_time, display_time);
+               //Frame rcvd on time
+          if (((act_time + render_time) >= (display_time - lipsync) &&
+               (act_time + render_time) <= (display_time + lipsync)) ||
+               //Display late frame
+               (contigous_drop_frame > 5))
+              display_time = 0;
+          else if ((act_time + render_time) < (display_time - lipsync))
+              //Delaying early frame
+              display_time -= (lipsync + act_time + render_time);
+          else
+          {
+              //Dropping late frame
+              canDisplay = 0;
+              contigous_drop_frame++;
+          }
         }
-        pthread_mutex_unlock(&fbd_lock);
       }
-      else
+      if (displayYuv && canDisplay)
       {
-        base_avsync_time = current_avsync_time;
-        base_timestamp = (long)pBuffer->nTimeStamp;
+          if (display_time)
+              usleep(display_time);
+          ret = overlay_fb(pBuffer);
+          if (ret != 0) break;
+          usleep(render_time);
+          contigous_drop_frame = 0;
+      }
+
+      if (takeYuvLog)
+      {
+          bytes_written = fwrite((const char *)pBuffer->pBuffer,
+                                  pBuffer->nFilledLen,1,outputBufferFile);
+          if (bytes_written < 0) {
+              DEBUG_PRINT("\nFillBufferDone: Failed to write to the file\n");
+          }
+          else {
+              DEBUG_PRINT("\nFillBufferDone: Wrote %d YUV bytes to the file\n",
+                            bytes_written);
+          }
       }
     }
 
-    if (!flush_output_progress && displayYuv && canDisplay && pBuffer->nFilledLen > 0)
+    if (pBuffer->nFlags & OMX_BUFFERFLAG_EXTRADATA)
     {
-        pthread_mutex_lock(&fbd_lock);
-        ret = overlay_fb(pBuffer);
-        pthread_mutex_unlock(&fbd_lock);
-
-        if(ret)
+        OMX_OTHER_EXTRADATATYPE *pExtra;
+        OMX_STREAMINTERLACEFORMAT *pInterlaceFormat;
+        DEBUG_PRINT(">> BUFFER WITH EXTRA DATA RCVD <<<");
+        pExtra = (OMX_OTHER_EXTRADATATYPE *)
+                 ((unsigned)(pBuffer->pBuffer + pBuffer->nOffset +
+                  pBuffer->nFilledLen + 3)&(~3));
+        while(pExtra &&
+              (OMX_U8*)pExtra < (pBuffer->pBuffer + pBuffer->nAllocLen) &&
+              pExtra->eType != OMX_ExtraDataNone )
         {
-           break;
-        }
-        contigous_drop_frame = 0;
-    }
-
-    if (!flush_output_progress && takeYuvLog) {
-        pthread_mutex_lock(&fbd_lock);
-        bytes_written = fwrite((const char *)pBuffer->pBuffer,
-                                pBuffer->nFilledLen,1,outputBufferFile);
-        pthread_mutex_unlock(&fbd_lock);
-        if (bytes_written < 0) {
-            DEBUG_PRINT("\nFillBufferDone: Failed to write to the file\n");
-        }
-        else {
-            DEBUG_PRINT("\nFillBufferDone: Wrote %d YUV bytes to the file\n",
-                          bytes_written);
+          DEBUG_PRINT("ExtraData : pBuf(%p) BufTS(%lld) Type(%x) DataSz(%u)",
+               pBuffer, pBuffer->nTimeStamp, pExtra->eType, pExtra->nDataSize);
+          if (pExtra->eType == OMX_ExtraDataInterlaceFormat)
+          {
+            pInterlaceFormat = (OMX_STREAMINTERLACEFORMAT *)pExtra->data;
+            DEBUG_PRINT("Buf(%p) TSmp(%lld) Off(%x) FLen(%x) XDPtr(%p) IntPtr(%p) Fmt(%x)",
+              pBuffer->pBuffer, pBuffer->nTimeStamp, pBuffer->nOffset, pBuffer->nFilledLen,
+              pExtra, pInterlaceFormat, pInterlaceFormat->nInterlaceFormats);
+          }
+          pExtra = (OMX_OTHER_EXTRADATATYPE *) (((OMX_U8 *) pExtra) + pExtra->nSize);
         }
     }
 
+    pthread_mutex_lock(&eos_lock);
+    if (bOutputEosReached)
+    {
+        pthread_mutex_unlock(&eos_lock);
+        break;
+    }
+    pthread_mutex_unlock(&eos_lock);
     /********************************************************************/
     /* De-Initializing the open max and relasing the buffers and */
     /* closing the files.*/
@@ -588,19 +669,49 @@ void* fbd_thread(void* pArg)
       bOutputEosReached = true;
       pthread_cond_broadcast(&eos_cond);
       pthread_mutex_unlock(&eos_lock);
+      if(seq_enabled)
+      {
+          seq_enabled = 0;
+          sem_post(&seq_sem);
+          printf("\n Posted seq_sem in EOS");
+      }
+      DEBUG_PRINT("***************************************************\n");
+      DEBUG_PRINT("FBD_THREAD bOutputEosReached %d\n", bOutputEosReached);
       //QPERF_END(client_decode);
       //QPERF_SET_ITERATION(client_decode, fbd_cnt);
-      DEBUG_PRINT("***************************************************\n");
-      DEBUG_PRINT("FBD_THREAD bOutputEosReached %d\n",bOutputEosReached);
       break;
     }
 
-    pthread_mutex_lock(&rcfg_lock);
-    if(!out_reconfig_in_progress)
+    pthread_mutex_lock(&enable_lock);
+    if (flush_output_progress || sent_disabled)
     {
-        OMX_FillThisBuffer(dec_handle, pBuffer);
+        pBuffer->nFilledLen = 0;
+        pthread_mutex_lock(&fbd_lock);
+        if(push(fbd_queue, (void *)pBuffer) < 0)
+        {
+          DEBUG_PRINT_ERROR("Error in enqueueing fbd_data\n");
+        }
+        else
+        {
+          free_op_buf_cnt++;
+          sem_post(&fbd_sem);
+        }
+        pthread_mutex_unlock(&fbd_lock);
     }
-    pthread_mutex_unlock(&rcfg_lock);
+    else
+    {
+        pthread_mutex_lock(&fbd_lock);
+        OMX_FillThisBuffer(dec_handle, pBuffer);
+        free_op_buf_cnt--;
+        pthread_mutex_unlock(&fbd_lock);
+    }
+    pthread_mutex_unlock(&enable_lock);
+    if(cmd_data <= fbd_cnt)
+    {
+      sem_post(&seq_sem);
+      printf("\n Posted seq_sem Frm(%d) Req(%d)", fbd_cnt, cmd_data);
+      cmd_data = ~(unsigned)0;
+    }
   }
   return NULL;
 }
@@ -616,32 +727,46 @@ OMX_ERRORTYPE EventHandler(OMX_IN OMX_HANDLETYPE hComponent,
     switch(eEvent) {
         case OMX_EventCmdComplete:
             DEBUG_PRINT("\n OMX_EventCmdComplete \n");
-            // check nData1 for DISABLE event
             if(OMX_CommandPortDisable == (OMX_COMMANDTYPE)nData1)
             {
                 DEBUG_PRINT("*********************************************\n");
                 DEBUG_PRINT("Recieved DISABLE Event Command Complete[%d]\n",nData2);
                 DEBUG_PRINT("*********************************************\n");
-                sent_disabled = 0;
             }
             else if(OMX_CommandPortEnable == (OMX_COMMANDTYPE)nData1)
             {
                 DEBUG_PRINT("*********************************************\n");
                 DEBUG_PRINT("Recieved ENABLE Event Command Complete[%d]\n",nData2);
                 DEBUG_PRINT("*********************************************\n");
+                if (currentStatus == PORT_SETTING_CHANGE_STATE)
+                  currentStatus = GOOD_STATE;
+                pthread_mutex_lock(&enable_lock);
+                sent_disabled = 0;
+                pthread_mutex_unlock(&enable_lock);
             }
-            currentStatus = GOOD_STATE;
-            event_complete();
+            else if(OMX_CommandFlush == (OMX_COMMANDTYPE)nData1)
+            {
+                DEBUG_PRINT("*********************************************\n");
+                DEBUG_PRINT("Received FLUSH Event Command Complete[%d]\n",nData2);
+                DEBUG_PRINT("*********************************************\n");
+                if (nData2 == 0)
+                    flush_input_progress = 0;
+                else if (nData2 == 1)
+                    flush_output_progress = 0;
+            }
+            if (!flush_input_progress && !flush_output_progress)
+                event_complete();
             break;
 
         case OMX_EventError:
-            DEBUG_PRINT("OMX_EventError \n");
+            printf("*********************************************\n");
+            printf("Received OMX_EventError Event Command !\n");
+            printf("*********************************************\n");
             currentStatus = ERROR_STATE;
             if (OMX_ErrorInvalidState == (OMX_ERRORTYPE)nData1 ||
                 OMX_ErrorHardware == (OMX_ERRORTYPE)nData1)
             {
-              DEBUG_PRINT("Invalid State or hardware error \n");
-              currentStatus = INVALID_STATE;
+              printf("Invalid State or hardware error \n");
               if(event_is_done == 0)
               {
                 DEBUG_PRINT("Event error in the middle of Decode \n");
@@ -649,23 +774,58 @@ OMX_ERRORTYPE EventHandler(OMX_IN OMX_HANDLETYPE hComponent,
                 bOutputEosReached = true;
                 pthread_cond_broadcast(&eos_cond);
                 pthread_mutex_unlock(&eos_lock);
-
+                if(seq_enabled)
+                {
+                    seq_enabled = 0;
+                    sem_post(&seq_sem);
+                    printf("\n Posted seq_sem in ERROR");
+                }
               }
             }
-
-            event_complete();
+            if (waitForPortSettingsChanged)
+            {
+	            waitForPortSettingsChanged = 0;
+	            event_complete();
+            }
             break;
         case OMX_EventPortSettingsChanged:
-            DEBUG_PRINT("OMX_EventPortSettingsChanged port[%d]\n",nData1);
-            waitForPortSettingsChanged = 0;
+            DEBUG_PRINT("OMX_EventPortSettingsChanged port[%d]\n", nData1);
             currentStatus = PORT_SETTING_CHANGE_STATE;
-            pthread_mutex_lock(&rcfg_lock);
-            out_reconfig_in_progress = 1;
-            pthread_mutex_unlock(&rcfg_lock);
-            // reset the event
-            event_complete();
+            if (waitForPortSettingsChanged)
+            {
+	            waitForPortSettingsChanged = 0;
+	            event_complete();
+            }
+            else
+            {
+                pthread_mutex_lock(&eos_lock);
+                pthread_cond_broadcast(&eos_cond);
+                pthread_mutex_unlock(&eos_lock);
+            }
             break;
 
+        case OMX_EventBufferFlag:
+            DEBUG_PRINT("OMX_EventBufferFlag port[%d] flags[%x]\n", nData1, nData2);
+            if (nData1 == 1 && (nData2 & OMX_BUFFERFLAG_EOS)) {
+                pthread_mutex_lock(&eos_lock);
+                bOutputEosReached = true;
+                pthread_cond_broadcast(&eos_cond);
+                pthread_mutex_unlock(&eos_lock);
+                if(seq_enabled)
+                {
+                    seq_enabled = 0;
+                    sem_post(&seq_sem);
+                    printf("\n Posted seq_sem in OMX_EventBufferFlag");
+                }
+            }
+            else
+            {
+                DEBUG_PRINT_ERROR("OMX_EventBufferFlag Event not handled\n");
+            }
+            break;
+        case OMX_EventIndexsettingChanged:
+            DEBUG_PRINT("OMX_EventIndexSettingChanged Interlace mode[%x]\n", nData1);
+            break;
         default:
             DEBUG_PRINT_ERROR("ERROR - Unknown Event \n");
             break;
@@ -713,27 +873,23 @@ OMX_ERRORTYPE FillBufferDone(OMX_OUT OMX_HANDLETYPE hComponent,
      */
     if(waitForPortSettingsChanged)
     {
-      currentStatus = GOOD_STATE;
       waitForPortSettingsChanged = 0;
-
       if(displayYuv)
-      {
-          overlay_set();
-      }
+        overlay_set();
       event_complete();
     }
 
-    if(!sent_disabled)
+    pthread_mutex_lock(&fbd_lock);
+    free_op_buf_cnt++;
+    if(push(fbd_queue, (void *)pBuffer) < 0)
     {
-      pthread_mutex_lock(&fbd_lock);
-      if(push(fbd_queue, (void *)pBuffer) < 0)
-      {
-         DEBUG_PRINT_ERROR("Error in enqueueing fbd_data\n");
-         return OMX_ErrorUndefined;
-      }
       pthread_mutex_unlock(&fbd_lock);
-      sem_post(&fbd_sem);
+      DEBUG_PRINT_ERROR("Error in enqueueing fbd_data\n");
+      return OMX_ErrorUndefined;
     }
+    pthread_mutex_unlock(&fbd_lock);
+    sem_post(&fbd_sem);
+
     return OMX_ErrorNone;
 }
 
@@ -744,7 +900,10 @@ int main(int argc, char **argv)
     int num=0;
     int outputOption = 0;
     int test_option = 0;
+    int pic_order = 0;
     OMX_ERRORTYPE result;
+    sliceheight = height = 144;
+    stride = width = 176;
 
     if (argc < 2)
     {
@@ -754,11 +913,43 @@ int main(int argc, char **argv)
     }
 
     strncpy(in_filename, argv[1], strlen(argv[1])+1);
-
-    if(argc > 5)
+    if(argc > 2)
     {
       codec_format_option = (codec_format)atoi(argv[2]);
-      file_type_option = (file_type)atoi(argv[3]);
+      // file_type, out_op, tst_op, nal_sz, disp_win, rt_dis, (fps), color, pic_order
+      int param[9] = {2, 1, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF};
+      int next_arg = 3, idx = 0;
+      while (argc > next_arg && idx < 9)
+      {
+        if (strlen(argv[next_arg]) > 2)
+        {
+          strncpy(seq_file_name, argv[next_arg],strlen(argv[next_arg]) + 1);
+          next_arg = argc;
+        }
+        else
+          param[idx++] = atoi(argv[next_arg++]);
+      }
+      idx = 0;
+      file_type_option = (file_type)param[idx++];
+      outputOption = param[idx++];
+      test_option = param[idx++];
+      nalSize = param[idx++];
+      displayWindow = param[idx++];
+      if (displayWindow > 0)
+        printf("Only entire display window supported! Ignoring value\n");
+      realtime_display = param[idx++];
+      if (realtime_display)
+      {
+        takeYuvLog = 0;
+        if(param[idx] != 0xFF)
+        {
+          fps = param[idx++];
+          timestampInterval = 1e6 / fps;
+        }
+      }
+      color_fmt_type = (param[idx] != 0xFF)? param[idx++] : color_fmt_type;
+      pic_order = (param[idx] != 0xFF)? param[idx++] : 0;
+      printf("Executing DynPortReconfig QCIF 144 x 176 \n");
     }
     else
     {
@@ -766,7 +957,6 @@ int main(int argc, char **argv)
       printf("To use it: ./mm-vdec-omx-test <clip location> <codec_type> \n");
       printf("           <input_type: 1. per AU(.dat), 2. arbitrary, 3.per NAL/frame>\n");
       printf("           <output_type> <test_case> <size_nal if H264>\n\n\n");
-
       printf(" *********************************************\n");
       printf(" ENTER THE TEST CASE YOU WOULD LIKE TO EXECUTE\n");
       printf(" *********************************************\n");
@@ -778,18 +968,16 @@ int main(int argc, char **argv)
       fflush(stdin);
       scanf("%d", &codec_format_option);
       fflush(stdin);
-
       if (codec_format_option > CODEC_FORMAT_MAX)
       {
           printf(" Wrong test case...[%d] \n", codec_format_option);
           return -1;
       }
-
       printf(" *********************************************\n");
       printf(" ENTER THE TEST CASE YOU WOULD LIKE TO EXECUTE\n");
       printf(" *********************************************\n");
       printf(" 1--> PER ACCESS UNIT CLIP (.dat). Clip only available for H264 and Mpeg4\n");
-      printf(" 2--> ARBITRARY BYTES (need .264/.264c/.mv4/.263/.rcv/.vc1)\n");
+      printf(" 2--> ARBITRARY BYTES (need .264/.264c/.m4v/.263/.rcv/.vc1)\n");
       if (codec_format_option == CODEC_FORMAT_H264)
       {
         printf(" 3--> NAL LENGTH SIZE CLIP (.264c)\n");
@@ -805,144 +993,23 @@ int main(int argc, char **argv)
       }
       else if (codec_format_option == CODEC_FORMAT_DIVX)
       {
-          printf(" 3--> DivX clip (.cmp)\n");
+          printf(" 3--> DivX 4, 5, 6 clip (.cmp)\n");
+#ifdef MAX_RES_1080P
+          printf(" 4--> DivX 3.11 clip \n");
+#endif
       }
       fflush(stdin);
       scanf("%d", &file_type_option);
       fflush(stdin);
-    }
-
-    if (file_type_option >= FILE_TYPE_COMMON_CODEC_MAX)
-    {
-      switch (codec_format_option)
+      if (codec_format_option == CODEC_FORMAT_H264 && file_type_option == 3)
       {
-        case CODEC_FORMAT_H264:
-          file_type_option = (file_type)(FILE_TYPE_START_OF_H264_SPECIFIC + file_type_option - FILE_TYPE_COMMON_CODEC_MAX);
-          break;
-        case CODEC_FORMAT_DIVX:
-          file_type_option = FILE_TYPE_DIVX_PACKED_FRAMES;
-          break;
-        case CODEC_FORMAT_MP4:
-        case CODEC_FORMAT_H263:
-          file_type_option = (file_type)(FILE_TYPE_START_OF_MP4_SPECIFIC + file_type_option - FILE_TYPE_COMMON_CODEC_MAX);
-          break;
-        case CODEC_FORMAT_VC1:
-          file_type_option = (file_type)(FILE_TYPE_START_OF_VC1_SPECIFIC + file_type_option - FILE_TYPE_COMMON_CODEC_MAX);
-          break;
-        default:
-          printf("Error: Unknown code %d\n", codec_format_option);
-      }
-    }
-
-    if(argc > 5)
-    {
-      outputOption = atoi(argv[4]);
-      test_option = atoi(argv[5]);
-      if (argc > 6)
-      {
-        nalSize = atoi(argv[6]);
-      }
-      else
-      {
-        nalSize = 0;
-      }
-
-      if(argc > 7)
-      {
-        displayWindow = atoi(argv[7]);
-        if(displayWindow > 0)
+        printf(" Enter Nal length size [2 or 4] \n");
+        scanf("%d", &nalSize);
+        if (nalSize != 2 && nalSize != 4)
         {
-            printf(" Curently display window 0 only supported; ignoring other values\n");
-            displayWindow = 0;
+          printf("Error - Can't pass NAL length size = %d\n", nalSize);
+          return -1;
         }
-      }
-      else
-      {
-        displayWindow = 0;
-      }
-
-      if((file_type_option == FILE_TYPE_PICTURE_START_CODE) ||
-         (file_type_option == FILE_TYPE_DIVX_PACKED_FRAMES) ||
-         (file_type_option == FILE_TYPE_RCV) ||
-         (file_type_option == FILE_TYPE_VC1) && argc > 8)
-      {
-          realtime_display = atoi(argv[8]);
-      }
-
-      if(realtime_display)
-      {
-          takeYuvLog = 0;
-          if(argc > 9)
-          {
-              fps = atoi(argv[9]);
-              timestampInterval = 1000000/fps;
-          }
-          if(argc > 10)
-          {
-              strncpy(seq_file_name, argv[10], strlen(argv[10])+1);
-          }
-          if(argc > 11)
-          {
-              color_fmt_type = atoi(argv[11]);
-          }
-      }
-      else
-      {
-          if(argc > 9)
-          {
-              strncpy(seq_file_name, argv[9], strlen(argv[9])+1);
-          }
-          if(argc > 10)
-          {
-              color_fmt_type = atoi(argv[10]);
-          }
-      }
-      height=144;width=176; // Assume Default as QCIF
-      sliceheight = 144;
-      stride = 176;
-      printf("Executing DynPortReconfig QCIF 144 x 176 \n");
-    }
-    else
-    {
-      fps = 30;
-      switch(file_type_option)
-      {
-          case FILE_TYPE_DAT_PER_AU:
-          case FILE_TYPE_ARBITRARY_BYTES:
-          case FILE_TYPE_264_NAL_SIZE_LENGTH:
-          case FILE_TYPE_PICTURE_START_CODE:
-          case FILE_TYPE_RCV:
-          case FILE_TYPE_VC1:
-          case FILE_TYPE_DIVX_PACKED_FRAMES:
-          {
-              nalSize = 0;
-              if ((file_type_option == FILE_TYPE_264_NAL_SIZE_LENGTH) ||
-                  ((codec_format_option == CODEC_FORMAT_H264) && (file_type_option == FILE_TYPE_ARBITRARY_BYTES)))
-              {
-                printf(" Enter Nal length size [2 or 4] \n");
-                if (file_type_option == FILE_TYPE_ARBITRARY_BYTES)
-                {
-                  printf(" Enter 0 if it is a start code based clip\n");
-                }
-                scanf("%d", &nalSize);
-                if ((file_type_option == FILE_TYPE_264_NAL_SIZE_LENGTH) &&
-                    (nalSize == 0))
-                {
-                  printf("Error - Can't pass NAL length size = 0\n");
-                  return -1;
-                }
-              }
-
-              height=144;width=176; // Assume Default as QCIF
-              printf("Executing DynPortReconfig QCIF 144 x 176 \n");
-              break;
-          }
-
-          default:
-          {
-              printf(" Wrong test case...[%d] \n",file_type_option);
-              return -1;
-          }
       }
 
       printf(" *********************************************\n");
@@ -961,34 +1028,33 @@ int main(int argc, char **argv)
       printf(" *********************************************\n");
       printf(" 1 --> Play the clip till the end\n");
       printf(" 2 --> Run compliance test. Do NOT expect any display for most option. \n");
-      printf("       Please only see \"TEST SUCCESSFULL\" to indidcate test pass\n");
+      printf("       Please only see \"TEST SUCCESSFULL\" to indicate test pass\n");
       fflush(stdin);
       scanf("%d", &test_option);
       fflush(stdin);
 
-      printf(" *********************************************\n");
-      printf(" ENTER THE PORTION OF DISPLAY TO USE\n");
-      printf(" *********************************************\n");
-      printf(" 0 --> Entire Screen\n");
-      printf(" 1 --> 1/4 th of the screen starting from top left corner to middle \n");
-      printf(" 2 --> 1/4 th of the screen starting from middle to top right corner \n");
-      printf(" 3 --> 1/4 th of the screen starting from middle to bottom left \n");
-      printf(" 4 --> 1/4 th of the screen starting from middle to bottom right \n");
-      printf("       Please only see \"TEST SUCCESSFULL\" to indidcate test pass\n");
-      fflush(stdin);
-      scanf("%d", &displayWindow);
-      fflush(stdin);
-
-      if(displayWindow > 0)
+      if (outputOption == 1 || outputOption == 3)
       {
-          printf(" Curently display window 0 only supported; ignoring other values\n");
-          displayWindow = 0;
+          printf(" *********************************************\n");
+          printf(" ENTER THE PORTION OF DISPLAY TO USE\n");
+          printf(" *********************************************\n");
+          printf(" 0 --> Entire Screen\n");
+          printf(" 1 --> 1/4 th of the screen starting from top left corner to middle \n");
+          printf(" 2 --> 1/4 th of the screen starting from middle to top right corner \n");
+          printf(" 3 --> 1/4 th of the screen starting from middle to bottom left \n");
+          printf(" 4 --> 1/4 th of the screen starting from middle to bottom right \n");
+          printf("       Please only see \"TEST SUCCESSFULL\" to indidcate test pass\n");
+          fflush(stdin);
+          scanf("%d", &displayWindow);
+          fflush(stdin);
+          if(displayWindow > 0)
+          {
+              printf(" Curently display window 0 only supported; ignoring other values\n");
+              displayWindow = 0;
+          }
       }
 
-      if((file_type_option == FILE_TYPE_PICTURE_START_CODE) ||
-         (file_type_option == FILE_TYPE_RCV) ||
-         (file_type_option == FILE_TYPE_VC1) ||
-         (file_type_option == FILE_TYPE_DIVX_PACKED_FRAMES))
+      if (outputOption == 1 || outputOption == 3)
       {
           printf(" *********************************************\n");
           printf(" DO YOU WANT TEST APP TO RENDER in Real time \n");
@@ -1013,12 +1079,6 @@ int main(int argc, char **argv)
           fflush(stdin);
           timestampInterval = 1000000/fps;
       }
-      printf(" *********************************************\n");
-      printf(" ENTER THE SEQ FILE NAME\n");
-      printf(" *********************************************\n");
-      fflush(stdin);
-      scanf("%[^\n]", &seq_file_name);
-      fflush(stdin);
 
       printf(" *********************************************\n");
       printf(" ENTER THE COLOR FORMAT \n");
@@ -1027,7 +1087,41 @@ int main(int argc, char **argv)
       fflush(stdin);
       scanf("%d", &color_fmt_type);
       fflush(stdin);
+
+      printf(" *********************************************\n");
+      printf(" Output picture order option: \n");
+      printf(" *********************************************\n");
+      printf(" 0 --> Display order\n 1 --> Decode order\n");
+      fflush(stdin);
+      scanf("%d", &pic_order);
+      fflush(stdin);
     }
+    if (file_type_option >= FILE_TYPE_COMMON_CODEC_MAX)
+    {
+      switch (codec_format_option)
+      {
+        case CODEC_FORMAT_H264:
+          file_type_option = (file_type)(FILE_TYPE_START_OF_H264_SPECIFIC + file_type_option - FILE_TYPE_COMMON_CODEC_MAX);
+          break;
+        case CODEC_FORMAT_DIVX:
+          file_type_option = (file_type)(FILE_TYPE_START_OF_DIVX_SPECIFIC + file_type_option - FILE_TYPE_COMMON_CODEC_MAX);
+          break;
+        case CODEC_FORMAT_MP4:
+        case CODEC_FORMAT_H263:
+          file_type_option = (file_type)(FILE_TYPE_START_OF_MP4_SPECIFIC + file_type_option - FILE_TYPE_COMMON_CODEC_MAX);
+          break;
+        case CODEC_FORMAT_VC1:
+          file_type_option = (file_type)(FILE_TYPE_START_OF_VC1_SPECIFIC + file_type_option - FILE_TYPE_COMMON_CODEC_MAX);
+          break;
+        default:
+          printf("Error: Unknown code %d\n", codec_format_option);
+      }
+    }
+
+    CONFIG_VERSION_SIZE(picture_order);
+    picture_order.eOutputPictureOrder = QOMX_VIDEO_DISPLAY_ORDER;
+    if (pic_order == 1)
+      picture_order.eOutputPictureOrder = QOMX_VIDEO_DECODE_ORDER;
 
     if (outputOption == 0)
     {
@@ -1081,7 +1175,7 @@ int main(int argc, char **argv)
     pthread_mutex_init(&lock, 0);
     pthread_mutex_init(&etb_lock, 0);
     pthread_mutex_init(&fbd_lock, 0);
-    pthread_mutex_init(&rcfg_lock, 0);
+    pthread_mutex_init(&enable_lock, 0);
     if (-1 == sem_init(&etb_sem, 0, 0))
     {
       printf("Error - sem_init failed %d\n", errno);
@@ -1160,7 +1254,7 @@ int main(int argc, char **argv)
     pthread_mutex_destroy(&lock);
     pthread_mutex_destroy(&etb_lock);
     pthread_mutex_destroy(&fbd_lock);
-    pthread_mutex_destroy(&rcfg_lock);
+    pthread_mutex_destroy(&enable_lock);
     pthread_cond_destroy(&eos_cond);
     pthread_mutex_destroy(&eos_lock);
     if (-1 == sem_destroy(&etb_sem))
@@ -1196,9 +1290,9 @@ int main(int argc, char **argv)
 
 int run_tests()
 {
+  int cmd_error = 0;
   DEBUG_PRINT("Inside %s\n", __FUNCTION__);
   waitForPortSettingsChanged = 1;
-  currentStatus = GOOD_STATE;
 
   if(file_type_option == FILE_TYPE_DAT_PER_AU) {
     Read_Buffer = Read_Buffer_From_DAT_File;
@@ -1213,9 +1307,14 @@ int run_tests()
           (codec_format_option == CODEC_FORMAT_MP4)) {
     Read_Buffer = Read_Buffer_From_Vop_Start_Code_File;
   }
-  else if(codec_format_option == CODEC_FORMAT_DIVX) {
-    Read_Buffer = Read_Buffer_From_DivX_File;
+  else if(file_type_option == FILE_TYPE_DIVX_4_5_6) {
+    Read_Buffer = Read_Buffer_From_DivX_4_5_6_File;
   }
+#ifdef MAX_RES_1080P
+  else if(file_type_option == FILE_TYPE_DIVX_311) {
+    Read_Buffer = Read_Buffer_From_DivX_311_File;
+  }
+#endif
   else if(file_type_option == FILE_TYPE_RCV) {
     Read_Buffer = Read_Buffer_From_RCV_File;
   }
@@ -1233,7 +1332,10 @@ int run_tests()
     case FILE_TYPE_PICTURE_START_CODE:
     case FILE_TYPE_RCV:
     case FILE_TYPE_VC1:
-    case FILE_TYPE_DIVX_PACKED_FRAMES:
+    case FILE_TYPE_DIVX_4_5_6:
+#ifdef MAX_RES_1080P
+      case FILE_TYPE_DIVX_311:
+#endif
       if(Init_Decoder()!= 0x00)
       {
         DEBUG_PRINT_ERROR("Error - Decoder Init failed\n");
@@ -1265,103 +1367,31 @@ int run_tests()
   }
 
   pthread_mutex_lock(&eos_lock);
-  while (bOutputEosReached == false)
+  while (bOutputEosReached == false && cmd_error == 0)
   {
     if(seq_enabled)
     {
+        pthread_mutex_unlock(&eos_lock);
         if(!get_next_command(seqFile))
-        {
-            process_current_command(curr_seq_command);
-        }
+            cmd_error = process_current_command(curr_seq_command);
         else
         {
             printf("\n Error in get_next_cmd or EOF");
             seq_enabled = 0;
         }
+        pthread_mutex_lock(&eos_lock);
     }
     else
-    {
         pthread_cond_wait(&eos_cond, &eos_lock);
-    }
+
+    if (currentStatus == PORT_SETTING_CHANGE_STATE)
+      cmd_error = output_port_reconfig();
   }
   pthread_mutex_unlock(&eos_lock);
 
   // Wait till EOS is reached...
-    if(bOutputEosReached)
-    {
-      int bufCnt = 0;
-
-      DEBUG_PRINT("Moving the decoder to idle state \n");
-      OMX_SendCommand(dec_handle, OMX_CommandStateSet, OMX_StateIdle,0);
-      wait_for_event();
-      if (currentStatus == INVALID_STATE)
-      {
-        do_freeHandle_and_clean_up(true);
-        return 0;
-      }
-
-      DEBUG_PRINT("Moving the decoder to loaded state \n");
-      OMX_SendCommand(dec_handle, OMX_CommandStateSet, OMX_StateLoaded,0);
-
-      DEBUG_PRINT("[OMX Vdec Test] - Deallocating i/p and o/p buffers \n");
-      for(bufCnt=0; bufCnt < input_buf_cnt; ++bufCnt)
-      {
-        OMX_FreeBuffer(dec_handle, 0, pInputBufHdrs[bufCnt]);
-      }
-
-      for(bufCnt=0; bufCnt < portFmt.nBufferCountActual; ++bufCnt)
-      {
-        OMX_FreeBuffer(dec_handle, 1, pOutYUVBufHdrs[bufCnt]);
-      }
-
-      fbd_cnt = 0; ebd_cnt=0;
-      bInputEosReached = false;
-      bOutputEosReached = false;
-
-      wait_for_event();
-
-      DEBUG_PRINT("[OMX Vdec Test] - Free handle decoder\n");
-      OMX_ERRORTYPE result = OMX_FreeHandle(dec_handle);
-      if (result != OMX_ErrorNone)
-      {
-        DEBUG_PRINT_ERROR("[OMX Vdec Test] - Terminate: OMX_FreeHandle error. Error code: %d\n", result);
-      }
-      dec_handle = NULL;
-
-      /* Deinit OpenMAX */
-      DEBUG_PRINT("[OMX Vdec Test] - Terminate: De-initializing OMX \n");
-      OMX_Deinit();
-
-      DEBUG_PRINT("[OMX Vdec Test] - Terminate: closing all files\n");
-      if(inputBufferFile)
-      {
-      fclose(inputBufferFile);
-          inputBufferFile = NULL;
-      }
-
-
-      if (takeYuvLog && outputBufferFile) {
-        fclose(outputBufferFile);
-        outputBufferFile = NULL;
-      }
-
-      if(etb_queue)
-      {
-        free_queue(etb_queue);
-        etb_queue = NULL;
-      }
-      if(fbd_queue)
-      {
-        free_queue(fbd_queue);
-        fbd_queue = NULL;
-      }
-
-      printf("*****************************************\n");
-      printf("******...TEST SUCCESSFULL...*******\n");
-      printf("*****************************************\n");
-
-  }
-
+  if(bOutputEosReached)
+    do_freeHandle_and_clean_up(currentStatus == ERROR_STATE);
   return 0;
 }
 
@@ -1431,10 +1461,20 @@ int Init_Decoder()
     {
       strncpy(vdecCompNames, "OMX.qcom.video.decoder.vc1", 27);
     }
-    else if (codec_format_option == CODEC_FORMAT_DIVX)
+    else if (file_type_option == FILE_TYPE_RCV)
+    {
+      strncpy(vdecCompNames, "OMX.qcom.video.decoder.wmv", 27);
+    }
+    else if (file_type_option == FILE_TYPE_DIVX_4_5_6)
     {
       strncpy(vdecCompNames, "OMX.qcom.video.decoder.divx", 28);
     }
+#ifdef MAX_RES_1080P
+    else if (file_type_option == FILE_TYPE_DIVX_311)
+    {
+      strncpy(vdecCompNames, "OMX.qcom.video.decoder.divx311", 31);
+    }
+#endif
     else
     {
       DEBUG_PRINT_ERROR("Error: Unsupported codec %d\n", codec_format_option);
@@ -1474,16 +1514,6 @@ int Init_Decoder()
         DEBUG_PRINT("portParam.nStartPortNumber:%d\n", portParam.nStartPortNumber);
     }
 
-    DEBUG_PRINT("Set parameter immediately followed by getparameter");
-    omxresult = OMX_SetParameter(dec_handle,
-                               OMX_IndexParamPortDefinition,
-                               &portFmt);
-
-    if(OMX_ErrorNone != omxresult)
-    {
-        DEBUG_PRINT_ERROR("ERROR - Set parameter failed");
-    }
-
     /* Set the compression format on i/p port */
     if (codec_format_option == CODEC_FORMAT_H264)
     {
@@ -1520,10 +1550,9 @@ int Play_Decoder()
     OMX_VIDEO_PARAM_PORTFORMATTYPE videoportFmt = {0};
     int i, bufCnt, index = 0;
     int frameSize=0;
-    DEBUG_PRINT("Inside %s \n", __FUNCTION__);
     OMX_ERRORTYPE ret = OMX_ErrorNone;
-
-    DEBUG_PRINT("sizeof[%d]\n", sizeof(OMX_BUFFERHEADERTYPE));
+    OMX_BUFFERHEADERTYPE* pBuffer = NULL;
+    DEBUG_PRINT("Inside %s \n", __FUNCTION__);
 
     /* open the i/p and o/p files based on the video file format passed */
     if(open_video_file()) {
@@ -1541,6 +1570,9 @@ int Play_Decoder()
       case FILE_TYPE_PICTURE_START_CODE:
       case FILE_TYPE_RCV:
       case FILE_TYPE_VC1:
+#ifdef MAX_RES_1080P
+      case FILE_TYPE_DIVX_311:
+#endif
       {
         inputPortFmt.nFramePackingFormat = OMX_QCOM_FramePacking_OnlyOneCompleteFrame;
         break;
@@ -1548,7 +1580,7 @@ int Play_Decoder()
 
       case FILE_TYPE_ARBITRARY_BYTES:
       case FILE_TYPE_264_NAL_SIZE_LENGTH:
-      case FILE_TYPE_DIVX_PACKED_FRAMES:
+      case FILE_TYPE_DIVX_4_5_6:
       {
         inputPortFmt.nFramePackingFormat = OMX_QCOM_FramePacking_Arbitrary;
         break;
@@ -1574,16 +1606,38 @@ int Play_Decoder()
         printf ("\nDec: Expect Input Port\n");
         return -1;
     }
+#ifdef MAX_RES_1080P
+    if( (codec_format_option == CODEC_FORMAT_DIVX) &&
+        (file_type_option == FILE_TYPE_DIVX_311) ) {
+
+            int off;
+            off =  fread(&width, 1, 4, inputBufferFile);
+            DEBUG_PRINT("\nWidth for DIVX = %d\n", width);
+            if (off == 0)
+            {
+                DEBUG_PRINT("\nFailed to read width for divx\n");
+                return  -1;
+            }
+
+            off =  fread(&height, 1, 4, inputBufferFile);
+            if (off == 0)
+            {
+                DEBUG_PRINT("\nFailed to read height for divx\n");
+                return -1;
+            }
+            DEBUG_PRINT("\nHeight for DIVX = %u\n", height);
+            sliceheight = height;
+            stride = width;
+    }
+#endif
 
     bufCnt = 0;
     portFmt.format.video.nFrameHeight = height;
     portFmt.format.video.nFrameWidth  = width;
-    OMX_SetParameter(dec_handle,OMX_IndexParamPortDefinition,
-                                                       (OMX_PTR)&portFmt);
-    OMX_GetParameter(dec_handle,OMX_IndexParamPortDefinition,
-                                                               &portFmt);
+    portFmt.format.video.xFramerate = fps;
+    OMX_SetParameter(dec_handle,OMX_IndexParamPortDefinition, (OMX_PTR)&portFmt);
+    OMX_GetParameter(dec_handle,OMX_IndexParamPortDefinition, &portFmt);
     DEBUG_PRINT("\nDec: New Min Buffer Count %d", portFmt.nBufferCountMin);
-
     CONFIG_VERSION_SIZE(videoportFmt);
 
     if(color_fmt_type == 0)
@@ -1626,9 +1680,20 @@ int Play_Decoder()
         DEBUG_PRINT_ERROR("\n Error in retrieving supported color formats");
         return -1;
     }
-
-    DEBUG_PRINT("\nVideo format, height = %d", portFmt.format.video.nFrameHeight);
-    DEBUG_PRINT("\nVideo format, height = %d\n", portFmt.format.video.nFrameWidth);
+#ifdef MAX_RES_720P
+    picture_order.nPortIndex = 1;
+    DEBUG_PRINT("\nSet picture order\n");
+    if(OMX_SetParameter(dec_handle,
+	   (OMX_INDEXTYPE)OMX_QcomIndexParamVideoDecoderPictureOrder,
+       (OMX_PTR)&picture_order) != OMX_ErrorNone)
+    {
+        DEBUG_PRINT_ERROR("\n ERROR: Setting picture order!");
+        return -1;
+    }
+#endif
+    DEBUG_PRINT("\nVideo format: W x H (%d x %d)",
+      portFmt.format.video.nFrameWidth,
+      portFmt.format.video.nFrameHeight);
     if(codec_format_option == CODEC_FORMAT_H264)
     {
         OMX_VIDEO_CONFIG_NALSIZE naluSize;
@@ -1656,9 +1721,9 @@ int Play_Decoder()
        }
 #else
        // Use buffer on decoder's i/p port
-
+          input_use_buffer = true;
           DEBUG_PRINT_ERROR("\n before OMX_UseBuffer %p", &pInputBufHdrs);
-          error =  use_buffer(dec_handle,
+          error =  use_input_buffer(dec_handle,
                              &pInputBufHdrs,
                               portFmt.nPortIndex,
                               portFmt.nBufferSize,
@@ -1682,9 +1747,11 @@ int Play_Decoder()
         return -1;
     }
 
+#ifndef USE_EGL_IMAGE_TEST_APP
     /* Allocate buffer on decoder's o/p port */
     error = Allocate_Buffer(dec_handle, &pOutYUVBufHdrs, portFmt.nPortIndex,
                             portFmt.nBufferCountActual, portFmt.nBufferSize);
+    free_op_buf_cnt = portFmt.nBufferCountActual;
     if (error != OMX_ErrorNone) {
         DEBUG_PRINT_ERROR("Error - OMX_AllocateBuffer Output buffer error\n");
         return -1;
@@ -1693,9 +1760,24 @@ int Play_Decoder()
     {
         DEBUG_PRINT("OMX_AllocateBuffer Output buffer success\n");
     }
-
+#else
+    DEBUG_PRINT_ERROR("\n before OMX_UseBuffer %p", &pInputBufHdrs);
+    error =  use_output_buffer(dec_handle,
+                       &pOutYUVBufHdrs,
+                        portFmt.nPortIndex,
+                        portFmt.nBufferSize,
+                        portFmt.nBufferCountActual);
+    free_op_buf_cnt = portFmt.nBufferCountActual;
+    if (error != OMX_ErrorNone) {
+       DEBUG_PRINT_ERROR("ERROR - OMX_UseBuffer Input buffer failed");
+       return -1;
+    }
+    else {
+       DEBUG_PRINT("OMX_UseBuffer Input buffer success\n");
+    }
+#endif
     wait_for_event();
-    if (currentStatus == INVALID_STATE)
+    if (currentStatus == ERROR_STATE)
     {
       do_freeHandle_and_clean_up(true);
       return -1;
@@ -1722,7 +1804,7 @@ int Play_Decoder()
     DEBUG_PRINT("OMX_SendCommand Decoder -> Executing\n");
     OMX_SendCommand(dec_handle, OMX_CommandStateSet, OMX_StateExecuting,0);
     wait_for_event();
-    if (currentStatus == INVALID_STATE)
+    if (currentStatus == ERROR_STATE)
     {
       do_freeHandle_and_clean_up(true);
       return -1;
@@ -1732,19 +1814,13 @@ int Play_Decoder()
         DEBUG_PRINT("OMX_FillThisBuffer on output buf no.%d\n",bufCnt);
         pOutYUVBufHdrs[bufCnt]->nOutputPortIndex = 1;
         pOutYUVBufHdrs[bufCnt]->nFlags &= ~OMX_BUFFERFLAG_EOS;
-
-        pthread_mutex_lock(&rcfg_lock);
-        if(!out_reconfig_in_progress)
-        {
-            ret = OMX_FillThisBuffer(dec_handle, pOutYUVBufHdrs[bufCnt]);
-        }
-        pthread_mutex_unlock(&rcfg_lock);
-
-        if (OMX_ErrorNone != ret) {
+        ret = OMX_FillThisBuffer(dec_handle, pOutYUVBufHdrs[bufCnt]);
+        if (OMX_ErrorNone != ret)
             DEBUG_PRINT_ERROR("Error - OMX_FillThisBuffer failed with result %d\n", ret);
-        }
-        else {
+        else
+        {
             DEBUG_PRINT("OMX_FillThisBuffer success!\n");
+            free_op_buf_cnt--;
         }
     }
 
@@ -1791,11 +1867,6 @@ int Play_Decoder()
       {
           etb_count++;
           DEBUG_PRINT("OMX_EmptyThisBuffer success!\n");
-          if(cmd_data == etb_count)
-          {
-            sem_post(&seq_sem);
-            printf("\n Posted seq_sem");
-          }
       }
       i = 1;
     }
@@ -1816,11 +1887,6 @@ int Play_Decoder()
 
         OMX_EmptyThisBuffer(dec_handle, pInputBufHdrs[i]);
         etb_count++;
-        if(cmd_data == etb_count)
-        {
-            sem_post(&seq_sem);
-            printf("\n Posted seq_sem");
-        }
         DEBUG_PRINT("File is small::Either EOS or Some Error while reading file\n");
         break;
       }
@@ -1828,6 +1894,7 @@ int Play_Decoder()
       pInputBufHdrs[i]->nInputPortIndex = 0;
       pInputBufHdrs[i]->nFlags = 0;
 //pBufHdr[bufCnt]->pAppPrivate = this;
+      DEBUG_PRINT("%s: Timestamp sent(%lld)", __FUNCTION__, pInputBufHdrs[i]->nTimeStamp);
       ret = OMX_EmptyThisBuffer(dec_handle, pInputBufHdrs[i]);
       if (OMX_ErrorNone != ret) {
           DEBUG_PRINT_ERROR("ERROR - OMX_EmptyThisBuffer failed with result %d\n", ret);
@@ -1837,11 +1904,6 @@ int Play_Decoder()
       else {
           DEBUG_PRINT("OMX_EmptyThisBuffer success!\n");
           etb_count++;
-          if(cmd_data == etb_count)
-          {
-            sem_post(&seq_sem);
-            printf("\n Posted seq_sem");
-          }
       }
     }
 
@@ -1854,107 +1916,20 @@ int Play_Decoder()
     }
 
     // wait for event port settings changed event
+    DEBUG_PRINT("wait_for_event: dyn reconfig");
     wait_for_event();
-    DEBUG_PRINT("RECIEVED EVENT PORT TO DETERMINE IF DYN PORT RECONFIGURATION NEEDED, currentStatus %d\n",
+    DEBUG_PRINT("wait_for_event: dyn reconfig rcvd, currentStatus %d\n",
                   currentStatus);
-    if (currentStatus == INVALID_STATE)
+    if (currentStatus == ERROR_STATE)
     {
-      DEBUG_PRINT_ERROR("Error - INVALID_STATE\n");
+      printf("Error - ERROR_STATE\n");
       do_freeHandle_and_clean_up(true);
       return -1;
     }
     else if (currentStatus == PORT_SETTING_CHANGE_STATE)
     {
-        DEBUG_PRINT("PORT_SETTING_CHANGE_STATE\n");
-        DEBUG_PRINT("\n Sending FLUSH cmd to OMX compt");
-        flush_output_progress = 1;
-        OMX_SendCommand(dec_handle, OMX_CommandFlush, 1, 0);
-        wait_for_event();
-        flush_output_progress = 0;
-        sem_post(&out_flush_sem);
-        DEBUG_PRINT("\n EventHandler for FLUSH DONE");
-
-        // Send DISABLE command
-        sent_disabled = 1;
-        OMX_SendCommand(dec_handle, OMX_CommandPortDisable, 1, 0);
-
-        DEBUG_PRINT("FREEING BUFFERS\n");
-        // Free output Buffer
-        for(bufCnt=0; bufCnt < portFmt.nBufferCountActual; ++bufCnt) {
-            OMX_FreeBuffer(dec_handle, 1, pOutYUVBufHdrs[bufCnt]);
-        }
-
-        // wait for Disable event to come back
-        wait_for_event();
-        if (currentStatus == INVALID_STATE)
-        {
-          do_freeHandle_and_clean_up(true);
-          return -1;
-        }
-        DEBUG_PRINT("DISABLE EVENT RECD\n");
-        // GetParam and SetParam
-
-        // Send Enable command
-        OMX_SendCommand(dec_handle, OMX_CommandPortEnable, 1, 0);
-        // AllocateBuffers
-        /* Allocate buffer on decoder's o/p port */
-
-        portFmt.nPortIndex = 1;
-        /* Port for which the Client needs to obtain info */
-
-        OMX_GetParameter(dec_handle,OMX_IndexParamPortDefinition,&portFmt);
-        DEBUG_PRINT("Min Buffer Count=%d", portFmt.nBufferCountMin);
-        DEBUG_PRINT("Buffer Size=%d", portFmt.nBufferSize);
-        if(OMX_DirOutput != portFmt.eDir) {
-            DEBUG_PRINT_ERROR("Error - Expect Output Port\n");
-            return -1;
-        }
-        height = portFmt.format.video.nFrameHeight;
-        width = portFmt.format.video.nFrameWidth;
-        stride = portFmt.format.video.nStride;
-        sliceheight = portFmt.format.video.nSliceHeight;
-
-        error = Allocate_Buffer(dec_handle, &pOutYUVBufHdrs, portFmt.nPortIndex,
-                                portFmt.nBufferCountActual, portFmt.nBufferSize);
-        if (error != OMX_ErrorNone) {
-            DEBUG_PRINT_ERROR("Error - OMX_AllocateBuffer Output buffer error\n");
-            return -1;
-        }
-        else
-        {
-            DEBUG_PRINT("OMX_AllocateBuffer Output buffer success\n");
-        }
-
-        // wait for enable event to come back
-        wait_for_event();
-        if (currentStatus == INVALID_STATE)
-        {
-          do_freeHandle_and_clean_up(true);
-          return -1;
-        }
-        DEBUG_PRINT("ENABLE EVENT HANDLER RECD\n");
-
-        pthread_mutex_lock(&rcfg_lock);
-        out_reconfig_in_progress = 0;
-        pthread_mutex_unlock(&rcfg_lock);
-
-        if(displayYuv)
-        {
-            overlay_set();
-        }
-
-        for(bufCnt=0; bufCnt < portFmt.nBufferCountActual; ++bufCnt) {
-            DEBUG_PRINT("OMX_FillThisBuffer on output buf no.%d\n",bufCnt);
-            pOutYUVBufHdrs[bufCnt]->nOutputPortIndex = 1;
-            pOutYUVBufHdrs[bufCnt]->nFlags &= ~OMX_BUFFERFLAG_EOS;
-            ret = OMX_FillThisBuffer(dec_handle, pOutYUVBufHdrs[bufCnt]);
-            if (OMX_ErrorNone != ret) {
-                DEBUG_PRINT_ERROR("ERROR - OMX_FillThisBuffer failed with result %d\n", ret);
-            }
-            else {
-                DEBUG_PRINT("OMX_FillThisBuffer success!\n");
-            }
-        }
+      if (output_port_reconfig() != 0)
+        return -1;
     }
 
     if (freeHandle_option == FREE_HANDLE_AT_EXECUTING)
@@ -2018,7 +1993,7 @@ static OMX_ERRORTYPE Allocate_Buffer ( OMX_COMPONENTTYPE *dec_handle,
     return error;
 }
 
-static OMX_ERRORTYPE use_buffer ( OMX_COMPONENTTYPE *dec_handle,
+static OMX_ERRORTYPE use_input_buffer ( OMX_COMPONENTTYPE *dec_handle,
                                   OMX_BUFFERHEADERTYPE  ***pBufHdrs,
                                   OMX_U32 nPortIndex,
                                   OMX_U32 bufSize,
@@ -2050,31 +2025,111 @@ static OMX_ERRORTYPE use_buffer ( OMX_COMPONENTTYPE *dec_handle,
     return error;
 }
 
+static OMX_ERRORTYPE use_output_buffer ( OMX_COMPONENTTYPE *dec_handle,
+                                  OMX_BUFFERHEADERTYPE  ***pBufHdrs,
+                                  OMX_U32 nPortIndex,
+                                  OMX_U32 bufSize,
+                                  long bufCntMin)
+{
+    DEBUG_PRINT("Inside %s \n", __FUNCTION__);
+    OMX_ERRORTYPE error=OMX_ErrorNone;
+    long bufCnt=0;
+    OMX_U8* pvirt = NULL;
+
+    *pBufHdrs= (OMX_BUFFERHEADERTYPE **)
+                   malloc(sizeof(OMX_BUFFERHEADERTYPE)* bufCntMin);
+    if(*pBufHdrs == NULL){
+        DEBUG_PRINT_ERROR("\n m_inp_heap_ptr Allocation failed ");
+        return OMX_ErrorInsufficientResources;
+     }
+    output_use_buffer = true;
+    p_eglHeaders = (struct temp_egl **)
+                    malloc(sizeof(struct temp_egl *)* bufCntMin);
+    if (!p_eglHeaders){
+        DEBUG_PRINT_ERROR("\n EGL allocation failed");
+        return OMX_ErrorInsufficientResources;
+    }
+
+    for(bufCnt=0; bufCnt < bufCntMin; ++bufCnt) {
+        // allocate input buffers
+      DEBUG_PRINT("OMX_UseBuffer No %d %d \n", bufCnt, bufSize);
+      p_eglHeaders[bufCnt] = (struct temp_egl*)
+                         malloc(sizeof(struct temp_egl));
+      if(!p_eglHeaders[bufCnt]) {
+          DEBUG_PRINT_ERROR("\n EGL allocation failed");
+          return OMX_ErrorInsufficientResources;
+      }
+      p_eglHeaders[bufCnt]->pmem_fd = open(PMEM_DEVICE,O_RDWR);
+      p_eglHeaders[bufCnt]->offset = 0;
+      if(p_eglHeaders[bufCnt]->pmem_fd < 0) {
+          DEBUG_PRINT_ERROR("\n open failed %s",PMEM_DEVICE);
+          return OMX_ErrorInsufficientResources;
+      }
+      align_pmem_buffers(p_eglHeaders[bufCnt]->pmem_fd, bufSize,
+                                  8192);
+      DEBUG_PRINT_ERROR("\n allocation size %d pmem fd %d",bufSize,p_eglHeaders[bufCnt]->pmem_fd);
+      pvirt = (unsigned char *)mmap(NULL,bufSize,PROT_READ|PROT_WRITE,
+                      MAP_SHARED,p_eglHeaders[bufCnt]->pmem_fd,0);
+      DEBUG_PRINT_ERROR("\n Virtaul Address %p Size %d",pvirt,bufSize);
+      if (pvirt == MAP_FAILED) {
+        DEBUG_PRINT_ERROR("\n mmap failed for buffers");
+        return OMX_ErrorInsufficientResources;
+      }
+        egl_virt_addr[bufCnt] = (unsigned)pvirt;
+        error = OMX_UseEGLImage(dec_handle, &((*pBufHdrs)[bufCnt]),
+                              nPortIndex, pvirt,(void *)p_eglHeaders[bufCnt]);
+       }
+    return error;
+}
+
 static void do_freeHandle_and_clean_up(bool isDueToError)
 {
     int bufCnt = 0;
-
-    for(bufCnt=0; bufCnt < input_buf_cnt; ++bufCnt)
+    OMX_STATETYPE state = OMX_StateInvalid;
+    OMX_GetState(dec_handle, &state);
+    if (state == OMX_StateExecuting || state == OMX_StatePause)
     {
-       if (pInputBufHdrs[bufCnt]->pBuffer)
-       {
-          free(pInputBufHdrs[bufCnt]->pBuffer);
-          pInputBufHdrs[bufCnt]->pBuffer = NULL;
-
-          DEBUG_PRINT_ERROR("\nFree(pInputBufHdrs[%d]->pBuffer)",bufCnt);
-       }
-       OMX_FreeBuffer(dec_handle, 0, pInputBufHdrs[bufCnt]);
+      DEBUG_PRINT("Requestin transition to idle");
+      OMX_SendCommand(dec_handle, OMX_CommandStateSet, OMX_StateIdle, 0);
+      wait_for_event();
     }
-
-    if (pInputBufHdrs)
+    OMX_GetState(dec_handle, &state);
+    if (state == OMX_StateIdle)
     {
-       free(pInputBufHdrs);
-       pInputBufHdrs = NULL;
-    }
-
-    for(bufCnt=0; bufCnt < portFmt.nBufferCountActual; ++bufCnt)
-    {
+      OMX_SendCommand(dec_handle, OMX_CommandStateSet, OMX_StateLoaded, 0);
+      for(bufCnt=0; bufCnt < input_buf_cnt; ++bufCnt)
+      {
+         if (pInputBufHdrs[bufCnt]->pBuffer && input_use_buffer)
+         {
+            free(pInputBufHdrs[bufCnt]->pBuffer);
+            pInputBufHdrs[bufCnt]->pBuffer = NULL;
+            DEBUG_PRINT_ERROR("\nFree(pInputBufHdrs[%d]->pBuffer)",bufCnt);
+         }
+         OMX_FreeBuffer(dec_handle, 0, pInputBufHdrs[bufCnt]);
+      }
+      if (pInputBufHdrs)
+      {
+         free(pInputBufHdrs);
+         pInputBufHdrs = NULL;
+      }
+      for(bufCnt = 0; bufCnt < portFmt.nBufferCountActual; ++bufCnt) {
+        if (output_use_buffer && p_eglHeaders) {
+            if(p_eglHeaders[bufCnt]) {
+               munmap (pOutYUVBufHdrs[bufCnt]->pBuffer,
+                       pOutYUVBufHdrs[bufCnt]->nAllocLen);
+               close(p_eglHeaders[bufCnt]->pmem_fd);
+               p_eglHeaders[bufCnt]->pmem_fd = -1;
+               free(p_eglHeaders[bufCnt]);
+               p_eglHeaders[bufCnt] = NULL;
+            }
+        }
         OMX_FreeBuffer(dec_handle, 1, pOutYUVBufHdrs[bufCnt]);
+      }
+      if(p_eglHeaders) {
+          free(p_eglHeaders);
+          p_eglHeaders = NULL;
+      }
+      wait_for_event();
     }
 
     DEBUG_PRINT("[OMX Vdec Test] - Free handle decoder\n");
@@ -2116,17 +2171,11 @@ static void do_freeHandle_and_clean_up(bool isDueToError)
       fbd_queue = NULL;
     }
     DEBUG_PRINT("[OMX Vdec Test] - after free iftb_queue\n");
-
-
     printf("*****************************************\n");
     if (isDueToError)
-    {
       printf("************...TEST FAILED...************\n");
-    }
     else
-    {
       printf("**********...TEST SUCCESSFULL...*********\n");
-    }
     printf("*****************************************\n");
 }
 
@@ -2480,22 +2529,14 @@ static int Read_Buffer_From_VC1_File(OMX_BUFFERHEADERTYPE  *pBufHdr)
     return readOffset;
 }
 
-static int Read_Buffer_From_DivX_File(OMX_BUFFERHEADERTYPE  *pBufHdr)
+static int Read_Buffer_From_DivX_4_5_6_File(OMX_BUFFERHEADERTYPE  *pBufHdr)
 {
 #define MAX_NO_B_FRMS 3 // Number of non-b-frames packed in each buffer
 #define N_PREV_FRMS_B 1 // Number of previous non-b-frames packed
                         // with a set of consecutive b-frames
 #define FRM_ARRAY_SIZE (MAX_NO_B_FRMS + N_PREV_FRMS_B)
-
-struct frame_data_type {
-  unsigned int offset;
-  long int timestamp;
-};
-
-    static long int timeStampLfile = 0;
-
     char *p_buffer = NULL;
-    struct frame_data_type frame_data_arr[FRM_ARRAY_SIZE];
+    unsigned int offset_array[FRM_ARRAY_SIZE];
     int byte_cntr, pckt_end_idx;
     unsigned int read_code = 0, bytes_read, byte_pos = 0, frame_type;
     unsigned int i, b_frm_idx, b_frames_found = 0, vop_set_cntr = 0;
@@ -2508,8 +2549,6 @@ struct frame_data_type {
 #endif //__DEBUG_DIVX__
 
     DEBUG_PRINT("Inside %s \n", __FUNCTION__);
-    pBufHdr->nTimeStamp = timeStampLfile;
-
     do {
       p_buffer = (char *)pBufHdr->pBuffer + byte_pos;
       bytes_read = fread(p_buffer, 1, NUMBER_OF_ARBITRARYBYTES_READ, inputBufferFile);
@@ -2530,9 +2569,7 @@ struct frame_data_type {
             }
             pckd_frms++;
 #endif // __DEBUG_DIVX__
-            frame_data_arr[vop_set_cntr].offset = byte_pos - bytes_read + byte_cntr - 4;
-            frame_data_arr[vop_set_cntr].timestamp = timeStampLfile;
-            timeStampLfile += timestampInterval;
+            offset_array[vop_set_cntr] = byte_pos - bytes_read + byte_cntr - 4;
             if (frame_type == 0x80) { // B Frame found!
               if (!b_frames_found) {
                 // Try to packet N_PREV_FRMS_B previous frames
@@ -2580,10 +2617,10 @@ struct frame_data_type {
       }
       if (pckt_ready) {
           fseek(inputBufferFile,
-            -(byte_pos - frame_data_arr[pckt_end_idx].offset), SEEK_CUR);
+            -(byte_pos - offset_array[pckt_end_idx]), SEEK_CUR);
       }
       else if (feof(inputBufferFile)) { // Handle last packet
-          frame_data_arr[vop_set_cntr].offset = byte_pos;
+          offset_array[vop_set_cntr] = byte_pos;
           pckt_end_idx = vop_set_cntr;
           pckt_ready = true;
 #ifdef __DEBUG_DIVX__
@@ -2592,15 +2629,66 @@ struct frame_data_type {
 #endif //__DEBUG_DIVX__
       }
     } while (!pckt_ready);
-    pBufHdr->nFilledLen = frame_data_arr[pckt_end_idx].offset;
-    timeStampLfile = frame_data_arr[pckt_end_idx].timestamp;
+    pBufHdr->nFilledLen = offset_array[pckt_end_idx];
+    pBufHdr->nTimeStamp = timeStampLfile;
+    timeStampLfile += timestampInterval;
 #ifdef __DEBUG_DIVX__
     total_bytes += pBufHdr->nFilledLen;
-    DIVX_PRINTF("[DivX] Packet: Type[%s] Size[%u] TS[%ld] TB[%u] NFrms[%u]\n",
-      pckt_type, pBufHdr->nFilledLen, (long int)pBufHdr->nTimeStamp,
+    LOGE("[DivX] Packet: Type[%s] Size[%u] TS[%lld] TB[%u] NFrms[%u]\n",
+      pckt_type, pBufHdr->nFilledLen, pBufHdr->nTimeStamp,
 	  total_bytes, total_frames);
 #endif //__DEBUG_DIVX__
     return pBufHdr->nFilledLen;
+}
+
+static int Read_Buffer_From_DivX_311_File(OMX_BUFFERHEADERTYPE  *pBufHdr)
+{
+    static OMX_S64 timeStampLfile = 0;
+    char *p_buffer = NULL;
+    bool pkt_ready = false;
+    unsigned int frame_type = 0;
+    unsigned int bytes_read = 0;
+    unsigned int frame_size = 0;
+    unsigned int num_bytes_size = 4;
+    unsigned int num_bytes_frame_type = 1;
+    unsigned int n_offset = pBufHdr->nOffset;
+
+    DEBUG_PRINT("Inside %s \n", __FUNCTION__);
+
+    pBufHdr->nTimeStamp = timeStampLfile;
+
+    if (pBufHdr != NULL)
+    {
+        p_buffer = (char *)pBufHdr->pBuffer + pBufHdr->nOffset;
+    }
+    else
+    {
+        DEBUG_PRINT("\n ERROR:Read_Buffer_From_DivX_311_File: pBufHdr is NULL\n");
+        return 0;
+    }
+
+    if (p_buffer == NULL)
+    {
+        DEBUG_PRINT("\n ERROR:Read_Buffer_From_DivX_311_File: p_bufhdr is NULL\n");
+        return 0;
+    }
+
+    //Read first frame based on size
+    //DivX 311 frame - 4 byte header with size followed by the frame
+
+    bytes_read = fread(&frame_size, 1, num_bytes_size, inputBufferFile);
+    DEBUG_PRINT("Read_Buffer_From_DivX_311_File: Frame size = %d\n", frame_size);
+    n_offset += fread(p_buffer, 1, frame_size, inputBufferFile);
+    pBufHdr->nTimeStamp = timeStampLfile;
+
+    timeStampLfile += timestampInterval;
+
+    //the packet is ready to be sent
+    DEBUG_PRINT("\nReturning Read Buffer from Divx 311: TS=[%ld], Offset=[%d]\n",
+           (long int)pBufHdr->nTimeStamp,
+           n_offset );
+
+    return n_offset;
 }
 
 static int open_video_file ()
@@ -2755,18 +2843,18 @@ int overlay_fb(struct OMX_BUFFERHEADERTYPE *pBufHdr)
 {
     OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *pPMEMInfo = NULL;
     struct msmfb_overlay_data ov_front;
-#ifdef _ANDROID_
+#ifdef _ANDROID_ && !USE_EGL_IMAGE_TEST_APP
     MemoryHeapBase *vheap = NULL;
 #endif
     ov_front.id = overlayp->id;
     pPMEMInfo  = (OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *)
                 ((OMX_QCOM_PLATFORM_PRIVATE_LIST *)
                     pBufHdr->pPlatformPrivate)->entryList->entry;
-#ifdef _ANDROID_
+#ifdef _ANDROID_ && !USE_EGL_IMAGE_TEST_APP
     vheap = (MemoryHeapBase*)pPMEMInfo->pmem_fd;
 #endif
 
-#ifdef _ANDROID_
+#ifdef _ANDROID_ && !USE_EGL_IMAGE_TEST_APP
     ov_front.data.memory_id = vheap->getHeapID();
 #else
     ov_front.data.memory_id = pPMEMInfo->pmem_fd;
@@ -2775,7 +2863,6 @@ int overlay_fb(struct OMX_BUFFERHEADERTYPE *pBufHdr)
 
     DEBUG_PRINT("\n ov_front.data.memory_id = %d", ov_front.data.memory_id);
     DEBUG_PRINT("\n ov_front.data.offset = %u", ov_front.data.offset);
-
     if (ioctl(fb_fd, MSMFB_OVERLAY_PLAY, (void*)&ov_front))
     {
         printf("\nERROR! MSMFB_OVERLAY_PLAY failed at frame (Line %d)\n",
@@ -2801,7 +2888,7 @@ void render_fb(struct OMX_BUFFERHEADERTYPE *pBufHdr)
     OMX_QCOM_EXTRADATA_FRAMEINFO *pExtraFrameInfo = 0;
     OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *pPMEMInfo = NULL;
     unsigned int destx, desty,destW, destH;
-#ifdef _ANDROID_
+#ifdef _ANDROID_ && !USE_EGL_IMAGE_TEST_APP
     MemoryHeapBase *vheap = NULL;
 #endif
 
@@ -2845,7 +2932,7 @@ void render_fb(struct OMX_BUFFERHEADERTYPE *pBufHdr)
    pPMEMInfo  = (OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *)
                 ((OMX_QCOM_PLATFORM_PRIVATE_LIST *)
                     pBufHdr->pPlatformPrivate)->entryList->entry;
-#ifdef _ANDROID_
+#ifdef _ANDROID_ && !USE_EGL_IMAGE_TEST_APP
     vheap = (MemoryHeapBase *)pPMEMInfo->pmem_fd;
 #endif
 
@@ -2859,7 +2946,7 @@ void render_fb(struct OMX_BUFFERHEADERTYPE *pBufHdr)
     e->src.height = portFmt.format.video.nSliceHeight;
     e->src.format = MDP_Y_CBCR_H2V2;
         e->src.offset = pPMEMInfo->offset;
-#ifdef _ANDROID_
+#ifdef _ANDROID_ && !USE_EGL_IMAGE_TEST_APP
     e->src.memory_id = vheap->getHeapID();
 #else
     e->src.memory_id = pPMEMInfo->pmem_fd;
@@ -2950,5 +3037,165 @@ void render_fb(struct OMX_BUFFERHEADERTYPE *pBufHdr)
     }
 
     DEBUG_PRINT("render_fb complete!\n");
+}
+
+int disable_output_port()
+{
+    DEBUG_PRINT("DISABLING OP PORT\n");
+    pthread_mutex_lock(&enable_lock);
+    sent_disabled = 1;
+    // Send DISABLE command
+    OMX_SendCommand(dec_handle, OMX_CommandPortDisable, 1, 0);
+    pthread_mutex_unlock(&enable_lock);
+    // wait for Disable event to come back
+    wait_for_event();
+    if(p_eglHeaders) {
+        free(p_eglHeaders);
+        p_eglHeaders = NULL;
+    }
+    if (currentStatus == ERROR_STATE)
+    {
+      do_freeHandle_and_clean_up(true);
+      return -1;
+    }
+    DEBUG_PRINT("OP PORT DISABLED!\n");
+    return 0;
+}
+
+int enable_output_port()
+{
+    int bufCnt = 0;
+    OMX_ERRORTYPE ret = OMX_ErrorNone;
+    DEBUG_PRINT("ENABLING OP PORT\n");
+    // Send Enable command
+    OMX_SendCommand(dec_handle, OMX_CommandPortEnable, 1, 0);
+#ifndef USE_EGL_IMAGE_TEST_APP
+    /* Allocate buffer on decoder's o/p port */
+    portFmt.nPortIndex = 1;
+    error = Allocate_Buffer(dec_handle, &pOutYUVBufHdrs, portFmt.nPortIndex,
+                            portFmt.nBufferCountActual, portFmt.nBufferSize);
+    if (error != OMX_ErrorNone) {
+        DEBUG_PRINT_ERROR("Error - OMX_AllocateBuffer Output buffer error\n");
+        return -1;
+    }
+    else
+    {
+        DEBUG_PRINT("OMX_AllocateBuffer Output buffer success\n");
+        free_op_buf_cnt = portFmt.nBufferCountActual;
+    }
+#else
+    error =  use_output_buffer(dec_handle,
+                       &pOutYUVBufHdrs,
+                        portFmt.nPortIndex,
+                        portFmt.nBufferSize,
+                        portFmt.nBufferCountActual);
+    free_op_buf_cnt = portFmt.nBufferCountActual;
+    if (error != OMX_ErrorNone) {
+       DEBUG_PRINT_ERROR("ERROR - OMX_UseBuffer Input buffer failed");
+       return -1;
+    }
+    else {
+       DEBUG_PRINT("OMX_UseBuffer Input buffer success\n");
+    }
+
+#endif
+    // wait for enable event to come back
+    wait_for_event();
+    if (currentStatus == ERROR_STATE)
+    {
+      do_freeHandle_and_clean_up(true);
+      return -1;
+    }
+    for(bufCnt=0; bufCnt < portFmt.nBufferCountActual; ++bufCnt) {
+        DEBUG_PRINT("OMX_FillThisBuffer on output buf no.%d\n",bufCnt);
+        pOutYUVBufHdrs[bufCnt]->nOutputPortIndex = 1;
+        pOutYUVBufHdrs[bufCnt]->nFlags &= ~OMX_BUFFERFLAG_EOS;
+        ret = OMX_FillThisBuffer(dec_handle, pOutYUVBufHdrs[bufCnt]);
+        if (OMX_ErrorNone != ret) {
+            DEBUG_PRINT_ERROR("ERROR - OMX_FillThisBuffer failed with result %d\n", ret);
+        }
+        else
+        {
+            DEBUG_PRINT("OMX_FillThisBuffer success!\n");
+            free_op_buf_cnt--;
+        }
+    }
+    DEBUG_PRINT("OP PORT ENABLED!\n");
+    return 0;
+}
+
+int output_port_reconfig()
+{
+    DEBUG_PRINT("PORT_SETTING_CHANGE_STATE\n");
+    if (disable_output_port() != 0)
+	    return -1;
+
+    /* Port for which the Client needs to obtain info */
+    portFmt.nPortIndex = 1;
+    OMX_GetParameter(dec_handle,OMX_IndexParamPortDefinition,&portFmt);
+    DEBUG_PRINT("Min Buffer Count=%d", portFmt.nBufferCountMin);
+    DEBUG_PRINT("Buffer Size=%d", portFmt.nBufferSize);
+    if(OMX_DirOutput != portFmt.eDir) {
+        DEBUG_PRINT_ERROR("Error - Expect Output Port\n");
+        return -1;
+    }
+    height = portFmt.format.video.nFrameHeight;
+    width = portFmt.format.video.nFrameWidth;
+    stride = portFmt.format.video.nStride;
+    sliceheight = portFmt.format.video.nSliceHeight;
+
+    if(displayYuv)
+        overlay_set();
+
+    if (enable_output_port() != 0)
+	    return -1;
+    DEBUG_PRINT("PORT_SETTING_CHANGE DONE!\n");
+	return 0;
+}
+
+void free_output_buffers()
+{
+    int index = 0;
+    OMX_BUFFERHEADERTYPE *pBuffer;
+    do {
+        pBuffer = (OMX_BUFFERHEADERTYPE *) pop(fbd_queue);
+        printf("\n In Free Buffer call");
+        printf("\n pOutYUVBufHdrs %p p_eglHeaders %p output_use_buffer %d",
+               pOutYUVBufHdrs,p_eglHeaders,output_use_buffer);
+        if(pOutYUVBufHdrs && p_eglHeaders && output_use_buffer)
+        {
+           index = pBuffer - pOutYUVBufHdrs[0];
+           printf("\n Index of free buffer %d",index);
+           printf("\n Address freed %p size freed %d",pBuffer->pBuffer,
+                  pBuffer->nAllocLen);
+           munmap((void *)egl_virt_addr[index],pBuffer->nAllocLen);
+           if(p_eglHeaders[index])
+           {
+               close(p_eglHeaders[index]->pmem_fd);
+               free(p_eglHeaders[index]);
+               p_eglHeaders[index] = NULL;
+           }
+        }
+        printf("\n Free output buffer");
+        OMX_FreeBuffer(dec_handle, 1, pBuffer);
+    }while (pBuffer);
+}
+
+static bool align_pmem_buffers(int pmem_fd, OMX_U32 buffer_size,
+                                  OMX_U32 alignment)
+{
+  struct pmem_allocation allocation;
+  allocation.size = buffer_size;
+  allocation.align = clip2(alignment);
+  if (allocation.align < 4096)
+  {
+    allocation.align = 4096;
+  }
+  if (ioctl(pmem_fd, PMEM_ALLOCATE_ALIGNED, &allocation) < 0)
+  {
+    DEBUG_PRINT_ERROR("\n Aligment failed with pmem driver");
+    return false;
+  }
+  return true;
 }
 
