@@ -4838,7 +4838,7 @@ OMX_ERRORTYPE  omx_vdec::use_EGL_image(OMX_IN OMX_HANDLETYPE                hCom
 #else
    int fd = -1, offset = 0;
 #endif
-   LOGE("\nuse EGL image support for decoder");
+   DEBUG_PRINT_LOW("\nuse EGL image support for decoder");
    if (!bufferHdr || !eglImage|| port != OMX_CORE_OUTPUT_PORT_INDEX) {
      DEBUG_PRINT_ERROR("\n ");
    }

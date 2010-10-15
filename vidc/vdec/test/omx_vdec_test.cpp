@@ -59,6 +59,7 @@ extern "C"{
                          // timestamps adjustments for divx.
 
 #else
+#include <sys/time.h>
 #define DEBUG_PRINT printf
 #define DEBUG_PRINT_ERROR printf
 #endif /* _ANDROID_ */
@@ -301,11 +302,13 @@ static OMX_ERRORTYPE use_input_buffer(OMX_COMPONENTTYPE      *dec_handle,
                                 OMX_U32              bufSize,
                                 long                 bufcnt);
 
+#ifdef USE_EGL_IMAGE_TEST_APP
 static OMX_ERRORTYPE use_output_buffer(OMX_COMPONENTTYPE      *dec_handle,
                                 OMX_BUFFERHEADERTYPE ***bufferHdr,
                                 OMX_U32              nPortIndex,
                                 OMX_U32              bufSize,
                                 long                 bufcnt);
+#endif
 
 static OMX_ERRORTYPE EventHandler(OMX_IN OMX_HANDLETYPE hComponent,
                                   OMX_IN OMX_PTR pAppData,
@@ -320,8 +323,12 @@ static OMX_ERRORTYPE FillBufferDone(OMX_OUT OMX_HANDLETYPE hComponent,
                                     OMX_OUT OMX_BUFFERHEADERTYPE* pBuffer);
 
 static void do_freeHandle_and_clean_up(bool isDueToError);
+
+#ifdef USE_EGL_IMAGE_TEST_APP
 static bool align_pmem_buffers(int pmem_fd, OMX_U32 buffer_size,
                                   OMX_U32 alignment);
+#endif
+
 static  int clip2(int x)
     {
         x = x -1;
@@ -2025,6 +2032,7 @@ static OMX_ERRORTYPE use_input_buffer ( OMX_COMPONENTTYPE *dec_handle,
     return error;
 }
 
+#ifdef USE_EGL_IMAGE_TEST_APP
 static OMX_ERRORTYPE use_output_buffer ( OMX_COMPONENTTYPE *dec_handle,
                                   OMX_BUFFERHEADERTYPE  ***pBufHdrs,
                                   OMX_U32 nPortIndex,
@@ -2081,6 +2089,7 @@ static OMX_ERRORTYPE use_output_buffer ( OMX_COMPONENTTYPE *dec_handle,
        }
     return error;
 }
+#endif
 
 static void do_freeHandle_and_clean_up(bool isDueToError)
 {
@@ -3181,6 +3190,7 @@ void free_output_buffers()
     }while (pBuffer);
 }
 
+#ifdef USE_EGL_IMAGE_TEST_APP
 static bool align_pmem_buffers(int pmem_fd, OMX_U32 buffer_size,
                                   OMX_U32 alignment)
 {
@@ -3198,4 +3208,5 @@ static bool align_pmem_buffers(int pmem_fd, OMX_U32 buffer_size,
   }
   return true;
 }
+#endif
 
