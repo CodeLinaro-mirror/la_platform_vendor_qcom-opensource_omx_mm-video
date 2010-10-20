@@ -2835,7 +2835,7 @@ void overlay_set()
     overlayp->alpha = 0x0;
     overlayp->transp_mask = 0xFFFFFFFF;
     overlayp->flags = 0;
-    overlayp->is_fg = 1;
+    overlayp->is_fg = 0;
 
     overlayp->id = MSMFB_NEW_REQUEST;
     vid_buf_front_id = ioctl(fb_fd, MSMFB_OVERLAY_SET, overlayp);

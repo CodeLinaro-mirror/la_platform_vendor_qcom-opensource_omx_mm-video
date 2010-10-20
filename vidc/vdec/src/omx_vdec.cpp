@@ -870,6 +870,8 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
     return OMX_ErrorInsufficientResources;
   }
 
+  drv_ctx.frame_rate.fps_denominator = 1;
+
 #ifdef OUTPUT_BUFFER_LOG
   outputBufferFile1 = fopen (outputfilename, "ab");
 #endif
@@ -2193,12 +2195,14 @@ OMX_ERRORTYPE  omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE     hComp,
       portDefn->nVersion.nVersion = OMX_SPEC_VERSION;
       portDefn->nSize = sizeof(portDefn);
       portDefn->eDomain    = OMX_PortDomainVideo;
+      portDefn->nVersion.nVersion = OMX_SPEC_VERSION;
       portDefn->format.video.nFrameHeight =  drv_ctx.video_resolution.frame_height;
       portDefn->format.video.nFrameWidth  =  drv_ctx.video_resolution.frame_width;
       portDefn->format.video.nStride = drv_ctx.video_resolution.stride;
       portDefn->format.video.nSliceHeight = drv_ctx.video_resolution.scan_lines;
-      portDefn->format.video.xFramerate = drv_ctx.frame_rate.fps_numerator /
-                                          drv_ctx.frame_rate.fps_denominator;
+      if (drv_ctx.frame_rate.fps_denominator > 0)
+        portDefn->format.video.xFramerate = drv_ctx.frame_rate.fps_numerator /
+                                            drv_ctx.frame_rate.fps_denominator;
       if (0 == portDefn->nPortIndex)
       {
         portDefn->eDir =  OMX_DirInput;
@@ -2229,10 +2233,14 @@ OMX_ERRORTYPE  omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE     hComp,
         portDefn->bEnabled   = m_out_bEnabled;
         portDefn->bPopulated = m_out_bPopulated;
         if (drv_ctx.output_format == VDEC_YUV_FORMAT_NV12)
+        {
           portDefn->format.video.eColorFormat = OMX_COLOR_FormatYUV420SemiPlanar;
+        }
         else if (drv_ctx.output_format == VDEC_YUV_FORMAT_TILE_4x2)
+        {
           portDefn->format.video.eColorFormat = (OMX_COLOR_FORMATTYPE)
             QOMX_COLOR_FormatYUV420PackedSemiPlanar64x32Tile2m8ka;
+        }
         else
         {
           DEBUG_PRINT_ERROR("ERROR: Color format unknown: %x\n", drv_ctx.output_format);
