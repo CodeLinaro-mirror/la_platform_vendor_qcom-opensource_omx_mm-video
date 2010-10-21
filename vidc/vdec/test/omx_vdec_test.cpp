@@ -60,8 +60,8 @@ extern "C"{
 
 #else
 #include <sys/time.h>
-#define DEBUG_PRINT printf
-#define DEBUG_PRINT_ERROR printf
+#define DEBUG_PRINT 
+#define DEBUG_PRINT_ERROR
 #endif /* _ANDROID_ */
 
 #include "OMX_Core.h"
@@ -369,7 +369,7 @@ int get_next_command(FILE *seq_file)
             return -1;
     }while(curr_seq_command[i] != '\n');
     curr_seq_command[i] = 0;
-    printf("\n cmd_str = %s", curr_seq_command);
+    DEBUG_PRINT("\n cmd_str = %s", curr_seq_command);
     return 0;
 }
 
@@ -381,58 +381,58 @@ int process_current_command(const char *seq_command)
 
     if(strstr(seq_command, "pause") == seq_command)
     {
-        printf("\n\n $$$$$   PAUSE    $$$$$");
+        DEBUG_PRINT("\n\n $$$$$   PAUSE    $$$$$");
         data_str = (char*)seq_command + strlen("pause") + 1;
         data = atoi(data_str);
-        printf("\n After frame number %u", data);
+        DEBUG_PRINT("\n After frame number %u", data);
         cmd_data = data;
         sem_wait(&seq_sem);
         if (!bOutputEosReached && !bInputEosReached)
         {
-            printf("\n Sending PAUSE cmd to OMX compt");
+            DEBUG_PRINT("\n Sending PAUSE cmd to OMX compt");
             OMX_SendCommand(dec_handle, OMX_CommandStateSet, OMX_StatePause,0);
             wait_for_event();
-            printf("\n EventHandler for PAUSE DONE");
+            DEBUG_PRINT("\n EventHandler for PAUSE DONE");
         }
         else
             seq_enabled = 0;
     }
     else if(strstr(seq_command, "sleep") == seq_command)
     {
-        printf("\n\n $$$$$   SLEEP    $$$$$");
+        DEBUG_PRINT("\n\n $$$$$   SLEEP    $$$$$");
         data_str = (char*)seq_command + strlen("sleep") + 1;
         data = atoi(data_str);
-        printf("\n Sleep Time = %u ms", data);
+        DEBUG_PRINT("\n Sleep Time = %u ms", data);
         usleep(data*1000);
     }
     else if(strstr(seq_command, "resume") == seq_command)
     {
-        printf("\n\n $$$$$   RESUME    $$$$$");
-        printf("\n Immediate effect");
-        printf("\n Sending RESUME cmd to OMX compt");
+        DEBUG_PRINT("\n\n $$$$$   RESUME    $$$$$");
+        DEBUG_PRINT("\n Immediate effect");
+        DEBUG_PRINT("\n Sending RESUME cmd to OMX compt");
         OMX_SendCommand(dec_handle, OMX_CommandStateSet, OMX_StateExecuting,0);
         wait_for_event();
-        printf("\n EventHandler for RESUME DONE");
+        DEBUG_PRINT("\n EventHandler for RESUME DONE");
     }
     else if(strstr(seq_command, "flush") == seq_command)
     {
-        printf("\n\n $$$$$   FLUSH    $$$$$");
+        DEBUG_PRINT("\n\n $$$$$   FLUSH    $$$$$");
         data_str = (char*)seq_command + strlen("flush") + 1;
         data = atoi(data_str);
-        printf("\n After frame number %u", data);
+        DEBUG_PRINT("\n After frame number %u", data);
         cmd_data = data;
         sem_wait(&seq_sem);
         if (!bOutputEosReached && !bInputEosReached)
         {
-            printf("\n Sending FLUSH cmd to OMX compt");
+            DEBUG_PRINT("\n Sending FLUSH cmd to OMX compt");
             flush_input_progress = 1;
             flush_output_progress = 1;
             OMX_SendCommand(dec_handle, OMX_CommandFlush, OMX_ALL, 0);
             wait_for_event();
-            printf("\n EventHandler for FLUSH DONE");
-            printf("\n Post EBD_thread flush sem");
+            DEBUG_PRINT("\n EventHandler for FLUSH DONE");
+            DEBUG_PRINT("\n Post EBD_thread flush sem");
             sem_post(&in_flush_sem);
-            printf("\n Post FBD_thread flush sem");
+            DEBUG_PRINT("\n Post FBD_thread flush sem");
             sem_post(&out_flush_sem);
         }
         else
@@ -440,40 +440,40 @@ int process_current_command(const char *seq_command)
     }
     else if(strstr(seq_command, "disable_op") == seq_command)
     {
-        printf("\n\n $$$$$   DISABLE OP PORT    $$$$$");
+        DEBUG_PRINT("\n\n $$$$$   DISABLE OP PORT    $$$$$");
         data_str = (char*)seq_command + strlen("disable_op") + 1;
         data = atoi(data_str);
-        printf("\n After frame number %u", data);
+        DEBUG_PRINT("\n After frame number %u", data);
         cmd_data = data;
         sem_wait(&seq_sem);
-        printf("\n Sending DISABLE OP cmd to OMX compt");
+        DEBUG_PRINT("\n Sending DISABLE OP cmd to OMX compt");
         if (disable_output_port() != 0)
         {
-            printf("\n ERROR: While DISABLE OP...");
+            DEBUG_PRINT("\n ERROR: While DISABLE OP...");
             do_freeHandle_and_clean_up(true);
             return -1;
         }
         else
-            printf("\n EventHandler for DISABLE OP");
+            DEBUG_PRINT("\n EventHandler for DISABLE OP");
     }
     else if(strstr(seq_command, "enable_op") == seq_command)
     {
-        printf("\n\n $$$$$   ENABLE OP PORT    $$$$$");
+        DEBUG_PRINT("\n\n $$$$$   ENABLE OP PORT    $$$$$");
         data_str = (char*)seq_command + strlen("enable_op") + 1;
-        printf("\n Sending ENABLE OP cmd to OMX compt");
+        DEBUG_PRINT("\n Sending ENABLE OP cmd to OMX compt");
         if (enable_output_port() != 0)
         {
-            printf("\n ERROR: While ENABLE OP...");
+            DEBUG_PRINT("\n ERROR: While ENABLE OP...");
             do_freeHandle_and_clean_up(true);
             return -1;
         }
         else
-            printf("\n EventHandler for ENABLE OP");
+            DEBUG_PRINT("\n EventHandler for ENABLE OP");
     }
     else
     {
-        printf("\n\n $$$$$   INVALID CMD    $$$$$");
-        printf("\n seq_command[%s] is invalid", seq_command);
+        DEBUG_PRINT("\n\n $$$$$   INVALID CMD    $$$$$");
+        DEBUG_PRINT("\n seq_command[%s] is invalid", seq_command);
         seq_enabled = 0;
     }
     return 0;
@@ -531,7 +531,7 @@ void* fbd_thread(void* pArg)
   struct timeval t_avsync = {0, 0}, base_avsync = {0, 0};
   int canDisplay = 1, contigous_drop_frame = 0, bytes_written = 0, ret = 0;
   OMX_S64 base_timestamp = 0, lastTimestamp = 0;
-  OMX_BUFFERHEADERTYPE *pBuffer = NULL;
+  OMX_BUFFERHEADERTYPE *pBuffer = NULL, *pPrevBuff = NULL;
   while(currentStatus != ERROR_STATE)
   {
     DEBUG_PRINT("Inside %s\n", __FUNCTION__);
@@ -553,11 +553,14 @@ void* fbd_thread(void* pArg)
       continue;
     }
     pthread_mutex_unlock(&enable_lock);
+
+    pPrevBuff = pBuffer;
     pthread_mutex_lock(&fbd_lock);
     pBuffer = (OMX_BUFFERHEADERTYPE *)pop(fbd_queue);
     pthread_mutex_unlock(&fbd_lock);
     if (pBuffer == NULL)
     {
+      pBuffer = pPrevBuff;
       DEBUG_PRINT("Error - No pBuffer to dequeue\n");
       continue;
     }
@@ -680,7 +683,7 @@ void* fbd_thread(void* pArg)
       {
           seq_enabled = 0;
           sem_post(&seq_sem);
-          printf("\n Posted seq_sem in EOS");
+          DEBUG_PRINT("\n Posted seq_sem in EOS");
       }
       DEBUG_PRINT("***************************************************\n");
       DEBUG_PRINT("FBD_THREAD bOutputEosReached %d\n", bOutputEosReached);
@@ -705,10 +708,10 @@ void* fbd_thread(void* pArg)
         }
         pthread_mutex_unlock(&fbd_lock);
     }
-    else
+    else if (pPrevBuff)
     {
         pthread_mutex_lock(&fbd_lock);
-        OMX_FillThisBuffer(dec_handle, pBuffer);
+        OMX_FillThisBuffer(dec_handle, pPrevBuff);
         free_op_buf_cnt--;
         pthread_mutex_unlock(&fbd_lock);
     }
@@ -716,7 +719,7 @@ void* fbd_thread(void* pArg)
     if(cmd_data <= fbd_cnt)
     {
       sem_post(&seq_sem);
-      printf("\n Posted seq_sem Frm(%d) Req(%d)", fbd_cnt, cmd_data);
+      DEBUG_PRINT("\n Posted seq_sem Frm(%d) Req(%d)", fbd_cnt, cmd_data);
       cmd_data = ~(unsigned)0;
     }
   }
@@ -766,17 +769,17 @@ OMX_ERRORTYPE EventHandler(OMX_IN OMX_HANDLETYPE hComponent,
             break;
 
         case OMX_EventError:
-            printf("*********************************************\n");
-            printf("Received OMX_EventError Event Command !\n");
-            printf("*********************************************\n");
+            DEBUG_PRINT_ERROR("*********************************************\n");
+            DEBUG_PRINT_ERROR("Received OMX_EventError Event Command !\n");
+            DEBUG_PRINT_ERROR("*********************************************\n");
             currentStatus = ERROR_STATE;
             if (OMX_ErrorInvalidState == (OMX_ERRORTYPE)nData1 ||
                 OMX_ErrorHardware == (OMX_ERRORTYPE)nData1)
             {
-              printf("Invalid State or hardware error \n");
+              DEBUG_PRINT_ERROR("Invalid State or hardware error \n");
               if(event_is_done == 0)
               {
-                DEBUG_PRINT("Event error in the middle of Decode \n");
+                DEBUG_PRINT_ERROR("Event error in the middle of Decode \n");
                 pthread_mutex_lock(&eos_lock);
                 bOutputEosReached = true;
                 pthread_cond_broadcast(&eos_cond);
@@ -785,7 +788,7 @@ OMX_ERRORTYPE EventHandler(OMX_IN OMX_HANDLETYPE hComponent,
                 {
                     seq_enabled = 0;
                     sem_post(&seq_sem);
-                    printf("\n Posted seq_sem in ERROR");
+                    DEBUG_PRINT_ERROR("\n Posted seq_sem in ERROR");
                 }
               }
             }
@@ -822,7 +825,7 @@ OMX_ERRORTYPE EventHandler(OMX_IN OMX_HANDLETYPE hComponent,
                 {
                     seq_enabled = 0;
                     sem_post(&seq_sem);
-                    printf("\n Posted seq_sem in OMX_EventBufferFlag");
+                    DEBUG_PRINT("\n Posted seq_sem in OMX_EventBufferFlag");
                 }
             }
             else
@@ -2018,17 +2021,20 @@ static OMX_ERRORTYPE use_input_buffer ( OMX_COMPONENTTYPE *dec_handle,
         return OMX_ErrorInsufficientResources;
      }
 
-    for(bufCnt=0; bufCnt < bufCntMin; ++bufCnt) {
-        // allocate input buffers
+    for(bufCnt=0; bufCnt < bufCntMin; ++bufCnt)
+    {
+      // allocate input buffers
       DEBUG_PRINT("OMX_UseBuffer No %d %d \n", bufCnt, bufSize);
       pvirt = (OMX_U8*) malloc (bufSize);
-      if(pvirt == NULL){
+      if(pvirt == NULL)
+      {
         DEBUG_PRINT_ERROR("\n pvirt Allocation failed ");
         return OMX_ErrorInsufficientResources;
-     }
+      }
       error = OMX_UseBuffer(dec_handle, &((*pBufHdrs)[bufCnt]),
                               nPortIndex, NULL, bufSize, pvirt);
-       }
+      DEBUG_PRINT("OMX_UseBuffer No %d %p \n", bufCnt, (*pBufHdrs)[bufCnt]);
+    }
     return error;
 }
 
@@ -2827,10 +2833,10 @@ void overlay_set()
     }
 
     overlayp->z_order = 0;
-    printf("overlayp->dst_rect.x = %u \n", overlayp->dst_rect.x);
-    printf("overlayp->dst_rect.y = %u \n", overlayp->dst_rect.y);
-    printf("overlayp->dst_rect.w = %u \n", overlayp->dst_rect.w);
-    printf("overlayp->dst_rect.h = %u \n", overlayp->dst_rect.h);
+    DEBUG_PRINT("overlayp->dst_rect.x = %u \n", overlayp->dst_rect.x);
+    DEBUG_PRINT("overlayp->dst_rect.y = %u \n", overlayp->dst_rect.y);
+    DEBUG_PRINT("overlayp->dst_rect.w = %u \n", overlayp->dst_rect.w);
+    DEBUG_PRINT("overlayp->dst_rect.h = %u \n", overlayp->dst_rect.h);
 
     overlayp->alpha = 0x0;
     overlayp->transp_mask = 0xFFFFFFFF;

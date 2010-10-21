@@ -68,9 +68,21 @@ extern "C"{
 #endif
 
 #else //_ANDROID_
+#ifdef ENABLE_DEBUG_LOW
 #define DEBUG_PRINT_LOW printf
+#else
+#define DEBUG_PRINT_LOW
+#endif
+#ifdef ENABLE_DEBUG_HIGH
 #define DEBUG_PRINT_HIGH printf
+#else
+#define DEBUG_PRINT_HIGH
+#endif
+#ifdef ENABLE_DEBUG_ERROR
 #define DEBUG_PRINT_ERROR printf
+#else
+#define DEBUG_PRINT_ERROR
+#endif
 #endif // _ANDROID_
 
 #include <pthread.h>
