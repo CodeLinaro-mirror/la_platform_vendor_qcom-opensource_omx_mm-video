@@ -7967,8 +7967,11 @@ OMX_ERRORTYPE omx_vdec::
       } else if (strncmp(m_vdec_cfg.kind, "OMX.qcom.video.decoder.divx", 27)
           == 0 ) {
          if(m_codec_format == QOMX_VIDEO_DIVXFormat311) {
-            m_vdec_cfg.sequenceHeader = NULL;
-            m_vdec_cfg.sequenceHeaderLen = 0;
+         m_vdec_cfg.sequenceHeader =
+             (byte *) malloc(buffer->nFilledLen);
+         m_vdec_cfg.sequenceHeaderLen = buffer->nFilledLen;
+         memcpy(m_vdec_cfg.sequenceHeader, buffer->pBuffer,
+                m_vdec_cfg.sequenceHeaderLen);
             m_vdec_cfg.fourcc = MAKEFOURCC('D', 'I', 'V', '3');
          }else {
             m_vdec_cfg.sequenceHeader =
@@ -7984,6 +7987,9 @@ OMX_ERRORTYPE omx_vdec::
           if (strncmp
          (m_vdec_cfg.kind, "OMX.qcom.video.decoder.avc",
           26) == 0) {
+         QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
+            "h.264 clip \n");
+
          m_vdec_cfg.sequenceHeader =
              (byte *) malloc(buffer->nFilledLen);
          m_vdec_cfg.sequenceHeaderLen =
@@ -8002,24 +8008,35 @@ OMX_ERRORTYPE omx_vdec::
           28) == 0) {
          QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
                  "SPARK clip \n");
-         m_vdec_cfg.sequenceHeaderLen = 0;
-         m_vdec_cfg.sequenceHeader = NULL;
+         m_vdec_cfg.sequenceHeader =
+             (byte *) malloc(buffer->nFilledLen);
+         m_vdec_cfg.sequenceHeaderLen = buffer->nFilledLen;
+         memcpy(m_vdec_cfg.sequenceHeader, buffer->pBuffer,
+                m_vdec_cfg.sequenceHeaderLen);
       } else
           if (strncmp
          (m_vdec_cfg.kind, "OMX.qcom.video.decoder.h263",
           27) == 0) {
          QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
                  "H263 clip \n");
-         m_vdec_cfg.sequenceHeaderLen = 0;
-         m_vdec_cfg.sequenceHeader = NULL;
+         m_vdec_cfg.sequenceHeader =
+             (byte *) malloc(buffer->nFilledLen);
+         m_vdec_cfg.sequenceHeaderLen = buffer->nFilledLen;
+         memcpy(m_vdec_cfg.sequenceHeader, buffer->pBuffer,
+                m_vdec_cfg.sequenceHeaderLen);
+
       } else
           if (strncmp
          (m_vdec_cfg.kind, "OMX.qcom.video.decoder.vp",
           25) == 0) {
          QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_MED,
                  "VP6 clip \n");
-         m_vdec_cfg.sequenceHeaderLen = 0;
-         m_vdec_cfg.sequenceHeader = NULL;
+         LOGE("seq header len %d",buffer->nFilledLen);
+         m_vdec_cfg.sequenceHeader =
+             (byte *) malloc(buffer->nFilledLen);
+         m_vdec_cfg.sequenceHeaderLen = buffer->nFilledLen;
+         memcpy(m_vdec_cfg.sequenceHeader, buffer->pBuffer,
+                m_vdec_cfg.sequenceHeaderLen);
       } else
           if (strncmp
          (m_vdec_cfg.kind, "OMX.qcom.video.decoder.vc1",

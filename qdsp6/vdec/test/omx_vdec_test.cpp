@@ -2453,7 +2453,7 @@ static int open_video_file ()
     }
 
     if (takeYuvLog) {
-        strncpy(outputfilename, "yuvframes.yuv", 14);
+        strncpy(outputfilename, "/data/yuvframes.yuv", 20);
         outputBufferFile = fopen (outputfilename, "wb");
         if (outputBufferFile == NULL)
         {
