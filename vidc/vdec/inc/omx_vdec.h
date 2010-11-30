@@ -314,7 +314,7 @@ public:
                              OMX_U32              bytes,
                              OMX_U8               *buffer);
 
-    OMX_ERRORTYPE  use_input_heap_buffers(
+    OMX_ERRORTYPE  use_input_buffers(
                           OMX_HANDLETYPE            hComp,
                           OMX_BUFFERHEADERTYPE** bufferHdr,
                           OMX_U32                   port,
@@ -668,6 +668,7 @@ private:
     unsigned nal_count;
     unsigned nal_length;
     bool look_ahead_nal;
+    bool m_use_input_pmem;
     int first_frame;
     unsigned char *first_buffer;
     int first_frame_size;

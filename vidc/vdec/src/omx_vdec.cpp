@@ -444,6 +444,7 @@ omx_vdec::omx_vdec(): m_state(OMX_StateInvalid),
 #endif
                       prev_buffer(NULL),
                       reorder_timestamp(OMX_FALSE)
+                      ,m_use_input_pmem(false)
 {
   /* Assumption is that , to begin with , we have all the frames with decoder */
   DEBUG_PRINT_HIGH("In OMX vdec Constructor");
@@ -2841,6 +2842,24 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
                     portFmt->nFramePackingFormat);
                 eRet = OMX_ErrorUnsupportedSetting;
             }
+            if(portFmt->nMemRegion > OMX_QCOM_MemRegionInvalid &&
+                portFmt->nMemRegion < OMX_QCOM_MemRegionMax)
+            {
+              OMX_QCOMMemoryRegion validMemRegion = OMX_QCOM_MemRegionEBI1;
+#ifdef MAX_RES_1080P
+              validMemRegion = OMX_QCOM_MemRegionSMI;
+#endif
+              if(arbitrary_bytes == false && (portFmt->nMemRegion == validMemRegion)) {
+                m_use_input_pmem = OMX_TRUE;
+              } else {
+                m_use_input_pmem = OMX_FALSE;
+                eRet = OMX_ErrorUnsupportedSetting;
+              }
+            }
+            else
+            {
+              m_use_input_pmem = OMX_FALSE;
+            }
         }
         else if (portFmt->nPortIndex == OMX_CORE_OUTPUT_PORT_INDEX)
         {
@@ -3682,7 +3701,7 @@ OMX_ERRORTYPE  omx_vdec::use_output_buffer(
 
 /* ======================================================================
 FUNCTION
-  omx_vdec::use_input_heap_buffers
+  omx_vdec::use_input_buffers
 
 DESCRIPTION
   OMX Use Buffer Heap allocation method implementation.
@@ -3694,7 +3713,7 @@ RETURN VALUE
   OMX Error None , if everything successful.
 
 ========================================================================== */
-OMX_ERRORTYPE  omx_vdec::use_input_heap_buffers(
+OMX_ERRORTYPE  omx_vdec::use_input_buffers(
                          OMX_IN OMX_HANDLETYPE            hComp,
                          OMX_INOUT OMX_BUFFERHEADERTYPE** bufferHdr,
                          OMX_IN OMX_U32                   port,
@@ -3727,6 +3746,7 @@ OMX_ERRORTYPE  omx_vdec::use_input_heap_buffers(
     m_inp_heap_ptr[m_in_alloc_cnt].nInputPortIndex = (OMX_U32) OMX_DirInput;
     m_inp_heap_ptr[m_in_alloc_cnt].nOutputPortIndex = (OMX_U32) OMX_DirMax;
     *bufferHdr = &m_inp_heap_ptr[m_in_alloc_cnt];
+    m_phdr_pmem_ptr[m_in_alloc_cnt] = *bufferHdr;
     eRet = allocate_input_buffer(hComp, &m_phdr_pmem_ptr[m_in_alloc_cnt], port, appData, bytes);
     DEBUG_PRINT_HIGH("\n Heap buffer(%p) Pmem buffer(%p)", *bufferHdr, m_phdr_pmem_ptr[m_in_alloc_cnt]);
     if (!m_input_free_q.insert_entry((unsigned)m_phdr_pmem_ptr[m_in_alloc_cnt], NULL, NULL))
@@ -3781,7 +3801,7 @@ OMX_ERRORTYPE  omx_vdec::use_buffer(
     return OMX_ErrorInvalidState;
   }
   if(port == OMX_CORE_INPUT_PORT_INDEX)
-    error = use_input_heap_buffers(hComp, bufferHdr, port, appData, bytes, buffer);
+    error = use_input_buffers(hComp, bufferHdr, port, appData, bytes, buffer);
   else if(port == OMX_CORE_OUTPUT_PORT_INDEX)
     error = use_output_buffer(hComp,bufferHdr,port,appData,bytes,buffer); //not tested
   else
@@ -3864,16 +3884,18 @@ OMX_ERRORTYPE omx_vdec::free_input_buffer(OMX_BUFFERHEADERTYPE *bufferHdr)
           DEBUG_PRINT_ERROR("\nVDEC_IOCTL_FREE_BUFFER returned error %d", ioctl_r);
        }
 
-       DEBUG_PRINT_LOW("\n unmap the input buffer fd=%d",
-                    drv_ctx.ptr_inputbuffer[index].pmem_fd);
-       DEBUG_PRINT_LOW("\n unmap the input buffer size=%d  address = %d",
-                    drv_ctx.ptr_inputbuffer[index].mmaped_size,
-                    drv_ctx.ptr_inputbuffer[index].bufferaddr);
-       munmap (drv_ctx.ptr_inputbuffer[index].bufferaddr,
-               drv_ctx.ptr_inputbuffer[index].mmaped_size);
-       close (drv_ctx.ptr_inputbuffer[index].pmem_fd);
-       drv_ctx.ptr_inputbuffer[index].pmem_fd = -1;
-    }
+       if(false == m_use_input_pmem) {
+         DEBUG_PRINT_LOW("\n unmap the input buffer fd=%d",
+             drv_ctx.ptr_inputbuffer[index].pmem_fd);
+         DEBUG_PRINT_LOW("\n unmap the input buffer size=%d  address = %d",
+             drv_ctx.ptr_inputbuffer[index].mmaped_size,
+             drv_ctx.ptr_inputbuffer[index].bufferaddr);
+         munmap (drv_ctx.ptr_inputbuffer[index].bufferaddr,
+             drv_ctx.ptr_inputbuffer[index].mmaped_size);
+         close (drv_ctx.ptr_inputbuffer[index].pmem_fd);
+         drv_ctx.ptr_inputbuffer[index].pmem_fd = -1;
+       }
+  }
   }
 
   return OMX_ErrorNone;
@@ -4106,17 +4128,8 @@ OMX_ERRORTYPE  omx_vdec::allocate_input_buffer(
 
   if(i < drv_ctx.ip_buf.actualcount)
   {
-    DEBUG_PRINT_LOW("\n Allocate input Buffer");
-    pmem_fd = open (PMEM_DEVICE,O_RDWR);
-
-    if (pmem_fd < 0)
-    {
-      DEBUG_PRINT_ERROR("\n open failed for pmem/adsp for input buffer");
-      return OMX_ErrorInsufficientResources;
-    }
-
-    if (pmem_fd == 0)
-    {
+    if(m_use_input_pmem == false) {
+      DEBUG_PRINT_LOW("\n Allocate input Buffer");
       pmem_fd = open (PMEM_DEVICE,O_RDWR);
 
       if (pmem_fd < 0)
@@ -4124,32 +4137,57 @@ OMX_ERRORTYPE  omx_vdec::allocate_input_buffer(
         DEBUG_PRINT_ERROR("\n open failed for pmem/adsp for input buffer");
         return OMX_ErrorInsufficientResources;
       }
+
+      if (pmem_fd == 0)
+      {
+        pmem_fd = open (PMEM_DEVICE,O_RDWR);
+
+        if (pmem_fd < 0)
+        {
+          DEBUG_PRINT_ERROR("\n open failed for pmem/adsp for input buffer");
+          return OMX_ErrorInsufficientResources;
+        }
+      }
+
+      if(!align_pmem_buffers(pmem_fd, drv_ctx.ip_buf.buffer_size,
+            drv_ctx.ip_buf.alignment))
+      {
+        DEBUG_PRINT_ERROR("\n align_pmem_buffers() failed");
+        close(pmem_fd);
+        return OMX_ErrorInsufficientResources;
+      }
+
+      buf_addr = (unsigned char *)mmap(NULL,
+          drv_ctx.ip_buf.buffer_size,
+          PROT_READ|PROT_WRITE, MAP_SHARED, pmem_fd, 0);
+
+      if (buf_addr == MAP_FAILED)
+      {
+        DEBUG_PRINT_ERROR("\n Map Failed to allocate input buffer");
+        return OMX_ErrorInsufficientResources;
+      }
+
+      drv_ctx.ptr_inputbuffer [i].bufferaddr = buf_addr;
+      drv_ctx.ptr_inputbuffer [i].pmem_fd = pmem_fd;
+      drv_ctx.ptr_inputbuffer [i].buffer_len = drv_ctx.ip_buf.buffer_size;
+      drv_ctx.ptr_inputbuffer [i].mmaped_size = drv_ctx.ip_buf.buffer_size;
+      drv_ctx.ptr_inputbuffer [i].offset = 0;
+    } else {
+      OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO *pmemInfo = (OMX_QCOM_PLATFORM_PRIVATE_PMEM_INFO*)appData;
+      if(bufferHdr) {
+        OMX_BUFFERHEADERTYPE *inpBufHdr = *bufferHdr;
+        if(inpBufHdr) {
+          drv_ctx.ptr_inputbuffer [i].bufferaddr = inpBufHdr->pBuffer;
+        } else {
+          DEBUG_PRINT_ERROR("\n Not able to get pmem buffer allocated by client");
+          return OMX_ErrorInsufficientResources;
+        }
+      }
+      drv_ctx.ptr_inputbuffer [i].pmem_fd = pmemInfo->pmem_fd;
+      drv_ctx.ptr_inputbuffer [i].buffer_len = bytes;
+      drv_ctx.ptr_inputbuffer [i].mmaped_size = bytes;
+      drv_ctx.ptr_inputbuffer [i].offset = pmemInfo->offset;
     }
-
-    if(!align_pmem_buffers(pmem_fd, drv_ctx.ip_buf.buffer_size,
-      drv_ctx.ip_buf.alignment))
-    {
-      DEBUG_PRINT_ERROR("\n align_pmem_buffers() failed");
-      close(pmem_fd);
-      return OMX_ErrorInsufficientResources;
-    }
-
-    buf_addr = (unsigned char *)mmap(NULL,
-      drv_ctx.ip_buf.buffer_size,
-      PROT_READ|PROT_WRITE, MAP_SHARED, pmem_fd, 0);
-
-    if (buf_addr == MAP_FAILED)
-    {
-      DEBUG_PRINT_ERROR("\n Map Failed to allocate input buffer");
-      return OMX_ErrorInsufficientResources;
-    }
-
-    drv_ctx.ptr_inputbuffer [i].bufferaddr = buf_addr;
-    drv_ctx.ptr_inputbuffer [i].pmem_fd = pmem_fd;
-    drv_ctx.ptr_inputbuffer [i].buffer_len = drv_ctx.ip_buf.buffer_size;
-    drv_ctx.ptr_inputbuffer [i].mmaped_size = drv_ctx.ip_buf.buffer_size;
-    drv_ctx.ptr_inputbuffer [i].offset = 0;
-
     setbuffers.buffer_type = VDEC_BUFFER_TYPE_INPUT;
     memcpy (&setbuffers.buffer,&drv_ctx.ptr_inputbuffer [i],
             sizeof (vdec_bufferpayload));
@@ -4910,7 +4948,7 @@ OMX_ERRORTYPE  omx_vdec::empty_this_buffer_proxy(OMX_IN OMX_HANDLETYPE         h
   /*for use buffer we need to memcpy the data*/
   temp_buffer->buffer_len = buffer->nFilledLen;
 
-  if (input_use_buffer)
+  if (input_use_buffer && (false == m_use_input_pmem))
   {
     if (buffer->nFilledLen <= temp_buffer->buffer_len)
     {
