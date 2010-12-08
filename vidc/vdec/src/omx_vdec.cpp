@@ -1205,8 +1205,11 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
            DEBUG_PRINT_ERROR("\n h264_scratch.pBuffer Allocation failed ");
            return OMX_ErrorInsufficientResources;
          }
-         m_frame_parser.mutils->initialize_frame_checking_environment();
-         m_frame_parser.mutils->allocate_rbsp_buffer (drv_ctx.ip_buf.buffer_size);
+         if (m_frame_parser.mutils != NULL)
+         {
+           m_frame_parser.mutils->initialize_frame_checking_environment();
+           m_frame_parser.mutils->allocate_rbsp_buffer (drv_ctx.ip_buf.buffer_size);
+         }
       }
       h264_parser = new h264_stream_parser();
       if (!h264_parser)
@@ -1266,6 +1269,14 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
     DEBUG_PRINT_HIGH("\n Calling close() on Video Driver");
     close (drv_ctx.video_driver_fd);
     drv_ctx.video_driver_fd = -1;
+    if (m_frame_parser.mutils)
+    {
+      free(m_frame_parser.mutils);
+    }
+    if (h264_parser)
+    {
+      free(h264_parser);
+    }
   }
   else
   {

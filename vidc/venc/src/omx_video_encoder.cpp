@@ -1164,9 +1164,12 @@ OMX_ERRORTYPE  omx_venc::component_deinit(OMX_IN OMX_HANDLETYPE hComp)
   m_heap_ptr.clear();
 #endif // _ANDROID_
   DEBUG_PRINT_HIGH("Calling venc_close()\n");
-  handle->venc_close();
-  DEBUG_PRINT_HIGH("Deleting HANDLE[%p]\n", handle);
-  delete (handle);
+  if(handle != NULL)
+  {
+    handle->venc_close();
+    DEBUG_PRINT_HIGH("Deleting HANDLE[%p]\n", handle);
+    delete (handle);
+  }
   DEBUG_PRINT_HIGH("OMX_Venc:Component Deinit\n");
   return OMX_ErrorNone;
 }
