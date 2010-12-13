@@ -9962,7 +9962,8 @@ void omx_vdec::fill_extradata(OMX_INOUT OMX_BUFFERHEADERTYPE * pBufHdr,
 
    /* khronos standardized way of converying interlaced info */
    OMX_STREAMINTERLACEFORMATTYPE *pInterlaceInfo=NULL;
-
+   addr += size;
+   pExtraData = (OMX_OTHER_EXTRADATATYPE *)addr;
    size =
        (OMX_EXTRADATA_HEADER_SIZE + sizeof(OMX_STREAMINTERLACEFORMATTYPE) +
         3) & (~3);
