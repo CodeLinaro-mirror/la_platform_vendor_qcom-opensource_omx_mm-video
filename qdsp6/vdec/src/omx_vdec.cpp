@@ -5482,6 +5482,26 @@ OMX_ERRORTYPE omx_vdec::
       m_current_frame->nTimeStamp = -1;
 
    }
+   else if((m_current_arbitrary_bytes_input->nFlags & OMX_BUFFERFLAG_EOS) &&
+                         (m_current_arbitrary_bytes_input->nFilledLen == 0))
+   {  /* If the current ETB came with EOS with size 0 in partial frame mode
+         then declare the previous ETB is complete frame and  post it to QDSP. */
+      unsigned nPortIndex = m_current_frame - ((OMX_BUFFERHEADERTYPE *) m_inp_mem_ptr);
+      add_entry(nPortIndex);
+      m_current_frame = get_free_input_buffer();
+      if (m_current_frame == NULL) {
+      QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_HIGH,
+                "omx_vdec::empty_this_buffer_proxy_arbitrary_bytes, waiting for resource");
+      m_bWaitForResource = true;
+      return OMX_ErrorNone;
+      }
+      m_current_frame->pBuffer = m_current_arbitrary_bytes_input->pBuffer +
+                                 m_current_arbitrary_bytes_input->nOffset;
+      m_current_frame->nOffset = 0;
+      m_current_frame->nFilledLen = 0;
+      m_current_frame->nTimeStamp = -1;
+      m_bPartialFrame = false;
+   }
 
    if (!m_vdec) {
       if (m_vendor_config.pData) {
@@ -8550,6 +8570,19 @@ bool omx_vdec::get_one_complete_frame(OMX_OUT OMX_BUFFERHEADERTYPE * dest) {
       }
       mutex_unlock();
       if (ident == OMX_COMPONENT_GENERATE_ETB_ARBITRARYBYTES) {
+         OMX_BUFFERHEADERTYPE *next_etb_input = (OMX_BUFFERHEADERTYPE *) p2;
+         /* This check avoids the overwrite of current ETB TimeStamp
+            with next ETB TimeStamp if next ETB comes with EOS and
+            zero stream len */
+         if((next_etb_input->nFlags & OMX_BUFFERFLAG_EOS)&&
+            (next_etb_input->nFilledLen == 0))
+         {
+            mutex_lock();
+            m_etb_arbitrarybytes_q.insert_entry(p1, p2, ident);
+            mutex_unlock();
+            m_bPartialFrame = false;
+            break;
+         }
          m_current_arbitrary_bytes_input =
              (OMX_BUFFERHEADERTYPE *) p2;
 
