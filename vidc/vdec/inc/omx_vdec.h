@@ -1,5 +1,5 @@
 /*--------------------------------------------------------------------------
-Copyright (c) 2010, Code Aurora Forum. All rights reserved.
+Copyright (c) 2010-2011, Code Aurora Forum. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:
@@ -192,6 +192,10 @@ struct video_driver_context
     unsigned extradata;
     char kind[128];
 };
+
+#ifdef _ANDROID_
+class DivXDrmDecrypt;
+#endif //_ANDROID_
 
 // OMX video decoder class
 class omx_vdec: public qc_omx_component
@@ -555,6 +559,9 @@ private:
                   OMX_EventError,OMX_ErrorHardware,0,NULL);
         }
     }
+#ifdef _ANDROID_
+    OMX_ERRORTYPE createDivxDrmContext();
+#endif //_ANDROID_
 
 
     //*************************************************************
@@ -682,6 +689,10 @@ private:
     perf_metrics dec_time;
 #endif
 	extra_data_handler extra_data_handle;
+
+#ifdef _ANDROID_
+    DivXDrmDecrypt* iDivXDrmDecrypt;
+#endif //_ANDROID_
 };
 
 #endif // __OMX_VDEC_H__
