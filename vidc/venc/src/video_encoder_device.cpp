@@ -1499,6 +1499,7 @@ bool venc_dev::venc_set_intra_period(OMX_U32 nPFrames)
   DEBUG_PRINT_LOW("\n venc_set_intra_period: nPFrames = %u",
     nPFrames);
   intraperiod_cfg.num_pframes = nPFrames;
+  intraperiod_cfg.num_bframes = 0;
   ioctl_msg.in = (void*)&intraperiod_cfg;
   ioctl_msg.out = NULL;
   if(ioctl (m_nDriver_fd,VEN_IOCTL_SET_INTRA_PERIOD,(void*)&ioctl_msg)< 0)

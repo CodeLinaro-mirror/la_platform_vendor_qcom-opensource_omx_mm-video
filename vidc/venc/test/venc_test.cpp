@@ -544,6 +544,8 @@ result = OMX_SetParameter(m_hHandle,
        CHK(result);
        mp4.nPortIndex = (OMX_U32) PORT_INDEX_OUT;
        mp4.nTimeIncRes = 1000;
+       mp4.nPFrames = m_sProfile.nFramerate * 2 - 1;
+       mp4.nBFrames = 0; 
        result = OMX_SetParameter(m_hHandle,
                                  OMX_IndexParamVideoMpeg4,
                                  &mp4);
