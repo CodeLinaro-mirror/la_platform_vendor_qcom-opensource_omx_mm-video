@@ -3270,7 +3270,18 @@ OMX_ERRORTYPE omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE hComp,
          if(enableType && TRUE == enableType->bEnable) {
                QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR,
                   "Decoder set to Thumbnail Mode");
-               m_vdec_cfg.postProc = FLAG_THUMBNAIL_MODE;
+               m_vdec_cfg.postProc |= FLAG_THUMBNAIL_MODE;
+            }
+         break;
+      }
+   case OMX_QcomIndexParamVideoPostProcDeblocking:
+      {
+         /* Enable DeBlockingFilter */
+         QOMX_ENABLETYPE *enableType = (QOMX_ENABLETYPE *)paramData;
+         if(enableType && (TRUE == enableType->bEnable)) {
+              QTV_MSG_PRIO(QTVDIAG_GENERAL, QTVDIAG_PRIO_ERROR,
+                 "Setparameter: Deblocking Filter Enabled");
+              m_vdec_cfg.postProc |= POST_PROC_DEBLOCKING;
             }
          break;
       }
