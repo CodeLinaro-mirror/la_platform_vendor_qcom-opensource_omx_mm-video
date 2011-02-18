@@ -5494,7 +5494,7 @@ OMX_ERRORTYPE omx_vdec::
 
    }
    else if((m_current_arbitrary_bytes_input->nFlags & OMX_BUFFERFLAG_EOS) &&
-                         (m_current_arbitrary_bytes_input->nFilledLen == 0))
+               (m_current_arbitrary_bytes_input->nFilledLen == 0) && m_vdec )
    {  /* If the current ETB came with EOS with size 0 in partial frame mode
          then declare the previous ETB is complete frame and  post it to QDSP. */
       unsigned nPortIndex = m_current_frame - ((OMX_BUFFERHEADERTYPE *) m_inp_mem_ptr);
