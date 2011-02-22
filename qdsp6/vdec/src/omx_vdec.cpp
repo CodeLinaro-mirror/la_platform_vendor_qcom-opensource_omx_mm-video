@@ -5670,7 +5670,9 @@ OMX_ERRORTYPE omx_vdec::
 
    if (get_one_complete_frame(m_current_frame)) {
       empty_this_buffer_proxy_frame_based(hComp, m_current_frame);
-   } else {
+   } else if(!BITMASK_PRESENT
+                   (m_flags, OMX_COMPONENT_OUTPUT_ENABLE_PENDING))
+     {
       int pend_idx = get_first_pending_index();
       if (pend_idx >= 0) {
          push_pending_buffers_proxy();
