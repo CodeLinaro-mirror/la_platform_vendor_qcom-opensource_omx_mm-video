@@ -44,6 +44,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <sys/mman.h>
 #include <sys/ioctl.h>
 #include <linux/android_pmem.h>
+#include <linux/msm_q6venc.h>
 #include <fcntl.h>
 
 #include "OMX_Venc.h"
@@ -4713,6 +4714,8 @@ void Venc::process_status_start_done(unsigned long nStatus)
   }
   else
   {
+    ven_device *dvenc = m_pDevice;
+    dvenc->state = VENC_STATE_START;
     m_eState = OMX_StateExecuting;
     m_sCallbacks.EventHandler(m_hSelf,
         m_pAppData,
