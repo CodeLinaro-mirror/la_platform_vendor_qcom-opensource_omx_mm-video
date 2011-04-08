@@ -1435,6 +1435,9 @@ bool venc_dev::venc_set_profile_level(OMX_U32 eProfile,OMX_U32 eLevel)
     case OMX_VIDEO_AVCLevel31:
       requested_level.level = VEN_LEVEL_H264_3p1;
       break;
+    case OMX_VIDEO_AVCLevel4:
+      requested_level.level = VEN_LEVEL_H264_4;
+      break;
     default :
       DEBUG_PRINT_ERROR("\nERROR: Unsupported H.264 level= %u",
         requested_level.level);
@@ -2040,7 +2043,10 @@ bool venc_dev::venc_get_profile_level(OMX_U32 *eProfile,OMX_U32 *eLevel)
     case VEN_LEVEL_H264_3p1:
       *eLevel = OMX_VIDEO_AVCLevel31;
       break;
-    default :
+    case VEN_LEVEL_H264_4:
+      *eLevel = OMX_VIDEO_AVCLevel4;
+      break;
+	  default :
       *eLevel = OMX_VIDEO_AVCLevelMax;
       status = false;
       break;
@@ -2222,8 +2228,7 @@ bool venc_dev::venc_validate_profile_level(OMX_U32 *eProfile, OMX_U32 *eLevel)
       profile_tbl = profile_tbl + 5;
   }while(profile_tbl[0] != 0);
 
-  if ((profile_level_found != true) || (new_profile != *eProfile)
-      || (new_level > *eLevel))
+  if (profile_level_found != true)
   {
     DEBUG_PRINT_LOW("\n ERROR: Unsupported profile/level\n");
     return false;
