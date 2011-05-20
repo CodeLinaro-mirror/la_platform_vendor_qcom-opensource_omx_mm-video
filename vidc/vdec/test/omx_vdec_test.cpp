@@ -926,6 +926,11 @@ OMX_ERRORTYPE EventHandler(OMX_IN OMX_HANDLETYPE hComponent,
 	            waitForPortSettingsChanged = 0;
 	            event_complete();
             }
+            {
+                pthread_mutex_lock(&eos_lock);
+                pthread_cond_broadcast(&eos_cond);
+                pthread_mutex_unlock(&eos_lock);
+            }
             break;
         case OMX_EventPortSettingsChanged:
             DEBUG_PRINT("OMX_EventPortSettingsChanged port[%d]\n", nData1);
