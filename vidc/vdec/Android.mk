@@ -29,6 +29,14 @@ endif
 ifeq "$(findstring msm8660,$(QCOM_TARGET_PRODUCT))" "msm8660"
 libOmxVdec-def += -DMAX_RES_1080P
 endif
+ifeq "$(findstring msm8960,$(QCOM_TARGET_PRODUCT))" "msm8960"
+libOmxVdec-def += -DMAX_RES_1080P
+libOmxVdec-def += -DMAX_RES_1080P_EBI
+endif
+
+ifneq (, $(filter HONEYCOMB HMJ19, $(BUILD_ID)))
+libOmxVdec-def += -D_ANDROID_HONEYCOMB_
+endif
 # ---------------------------------------------------------------------------------
 # 			Make the Shared library (libOmxVdec)
 # ---------------------------------------------------------------------------------
