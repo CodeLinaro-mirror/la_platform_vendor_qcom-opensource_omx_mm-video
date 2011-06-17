@@ -34,7 +34,7 @@ libOmxVdec-def += -DMAX_RES_1080P
 libOmxVdec-def += -DMAX_RES_1080P_EBI
 endif
 
-ifneq (, $(filter HONEYCOMB HMJ19, $(BUILD_ID)))
+ifneq (, $(filter HONEYCOMB HMJ19 MASTER, $(BUILD_ID)))
 libOmxVdec-def += -D_ANDROID_HONEYCOMB_
 endif
 # ---------------------------------------------------------------------------------
