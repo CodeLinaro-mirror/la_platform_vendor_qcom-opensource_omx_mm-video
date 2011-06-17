@@ -557,6 +557,7 @@ private:
         x = x + 1;
         return x;
     }
+
 #ifdef MAX_RES_1080P
     OMX_ERRORTYPE vdec_alloc_h264_mv();
     void vdec_dealloc_h264_mv();
