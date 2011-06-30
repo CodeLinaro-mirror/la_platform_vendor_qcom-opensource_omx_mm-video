@@ -501,8 +501,7 @@ private:
     void set_frame_rate(OMX_S64 act_timestamp, bool min_delta = false);
     void handle_extradata(OMX_BUFFERHEADERTYPE *p_buf_hdr);
     OMX_ERRORTYPE enable_extradata(OMX_U32 requested_extradata, bool enable = true);
-    void append_interlace_extradata(OMX_OTHER_EXTRADATATYPE *extra,
-                                    OMX_U32 interlaced_format_type);
+    void append_interlace_extradata(OMX_OTHER_EXTRADATATYPE *extra);
     void append_frame_info_extradata(OMX_OTHER_EXTRADATATYPE *extra,
          OMX_U32 num_conceal_mb, OMX_U32 picture_type, OMX_S64 timestamp);
     void append_terminator_extradata(OMX_OTHER_EXTRADATATYPE *extra);
