@@ -457,7 +457,7 @@ class h264_stream_parser
     h264_pan_scan panscan_param;
 #endif
     OMX_QCOM_FRAME_PACK_ARRANGEMENT frame_packing_arrangement;
-	bool 	mbaff_flag;
+    bool mbaff_flag;
 };
 
 #endif /* H264_UTILS_H */
