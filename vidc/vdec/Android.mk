@@ -30,6 +30,7 @@ endif
 ifeq "$(findstring msm8660,$(QCOM_TARGET_PRODUCT))" "msm8660"
 libOmxVdec-def += -DMAX_RES_1080P
 libOmxVdec-def += -DPROCESS_EXTRADATA_IN_OUTPUT_PORT
+libOmxVdec-def += -DTEST_TS_FROM_SEI
 endif
 ifeq "$(findstring msm8960,$(QCOM_TARGET_PRODUCT))" "msm8960"
 libOmxVdec-def += -DMAX_RES_1080P
