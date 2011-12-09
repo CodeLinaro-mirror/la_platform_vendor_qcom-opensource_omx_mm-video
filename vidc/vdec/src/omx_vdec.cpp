@@ -417,8 +417,6 @@ omx_vdec::omx_vdec(): m_state(OMX_StateInvalid),
                       prev_ts(LLONG_MAX),
                       rst_prev_ts(true),
                       frm_int(0),
-                      frm_int_top(0),
-                      frm_int_bot(0),
                       m_in_alloc_cnt(0),
                       m_display_id(NULL),
                       ouput_egl_buffers(false),
@@ -2732,18 +2730,14 @@ OMX_ERRORTYPE  omx_vdec::set_parameter(OMX_IN OMX_HANDLETYPE     hComp,
             drv_ctx.frame_rate.fps_denominator = 1;
             frm_int = drv_ctx.frame_rate.fps_denominator * 1e6 /
                       drv_ctx.frame_rate.fps_numerator;
-            frm_int_top = (drv_ctx.frame_rate.fps_numerator <= 5)? 1e6 :
-                          1e6  / (drv_ctx.frame_rate.fps_numerator - 5);
-            frm_int_bot = 1e6  / (drv_ctx.frame_rate.fps_numerator + 5);
             ioctl_msg.in = &drv_ctx.frame_rate;
             if (ioctl (drv_ctx.video_driver_fd, VDEC_IOCTL_SET_FRAME_RATE,
                        (void*)&ioctl_msg) < 0)
             {
               DEBUG_PRINT_ERROR("Setting frame rate to driver failed");
             }
-            DEBUG_PRINT_LOW("set_parameter: frm_int(%u) fint_bot(%u) fint_top(%u) fps(%.2f)",
-                             frm_int, frm_int_bot, frm_int_top,
-                             drv_ctx.frame_rate.fps_numerator /
+            DEBUG_PRINT_LOW("set_parameter: frm_int(%u) fps(%.2f)",
+                             frm_int, drv_ctx.frame_rate.fps_numerator /
                              (float)drv_ctx.frame_rate.fps_denominator);
         }
          DEBUG_PRINT_LOW("set_parameter: OMX_IndexParamPortDefinition IP port\n");
@@ -5628,7 +5622,7 @@ OMX_ERRORTYPE omx_vdec::fill_buffer_done(OMX_HANDLETYPE hComp,
         handle_extradata(buffer);
       if (client_extradata & OMX_TIMEINFO_EXTRADATA)
         // Keep min timestamp interval to handle corrupted bit stream scenario
-        set_frame_rate(buffer->nTimeStamp, true);
+        set_frame_rate(buffer->nTimeStamp);
       else if (arbitrary_bytes)
         adjust_timestamp(buffer->nTimeStamp);
 #ifdef OMX_VDEC_PERF
@@ -6873,7 +6867,7 @@ void omx_vdec::complete_pending_buffer_done_cbs()
   }
 }
 
-void omx_vdec::set_frame_rate(OMX_S64 act_timestamp, bool min_delta)
+void omx_vdec::set_frame_rate(OMX_S64 act_timestamp)
 {
   OMX_U32 new_frame_interval = 0;
   struct vdec_ioctl_msg ioctl_msg = {NULL, NULL};
@@ -6883,20 +6877,13 @@ void omx_vdec::set_frame_rate(OMX_S64 act_timestamp, bool min_delta)
     new_frame_interval = (act_timestamp > prev_ts)?
                           act_timestamp - prev_ts :
                           prev_ts - act_timestamp;
-    if (min_delta)
-      set_fps = (new_frame_interval < frm_int || frm_int == 0);
-    else
-      set_fps = (new_frame_interval < frm_int_bot || new_frame_interval > frm_int_top || frm_int == 0);
-    if (set_fps)
+    if (new_frame_interval < frm_int || frm_int == 0)
     {
       frm_int = new_frame_interval;
-      frm_int_top = (frm_int >= 200e3)? 1e6 : (200e3 * frm_int) / (200e3 - frm_int);
-      frm_int_bot = (200e3 * frm_int) / (200e3 + frm_int);
       drv_ctx.frame_rate.fps_numerator = 1e6;
       drv_ctx.frame_rate.fps_denominator = frm_int;
-      DEBUG_PRINT_HIGH("set_frame_rate: frm_int(%u) fint_bot(%u) fint_top(%u) fps(%f)",
-                       frm_int, frm_int_bot, frm_int_top,
-                       drv_ctx.frame_rate.fps_numerator /
+      DEBUG_PRINT_HIGH("set_frame_rate: frm_int(%u) fps(%f)",
+                       frm_int, drv_ctx.frame_rate.fps_numerator /
                        (float)drv_ctx.frame_rate.fps_denominator);
       ioctl_msg.in = &drv_ctx.frame_rate;
       if (ioctl (drv_ctx.video_driver_fd, VDEC_IOCTL_SET_FRAME_RATE,
@@ -6929,7 +6916,7 @@ void omx_vdec::adjust_timestamp(OMX_S64 &act_timestamp)
       prev_ts = act_timestamp;
     }
     else
-      set_frame_rate(act_timestamp, true);
+      set_frame_rate(act_timestamp);
   }
   else if (frm_int > 0)           // In this case the frame rate was set along
   {                               // with the port definition, start ts with 0

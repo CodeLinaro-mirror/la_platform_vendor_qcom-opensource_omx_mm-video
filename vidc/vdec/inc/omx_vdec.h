@@ -514,7 +514,7 @@ private:
     OMX_ERRORTYPE start_port_reconfig();
     OMX_ERRORTYPE update_picture_resolution();
     void adjust_timestamp(OMX_S64 &act_timestamp);
-    void set_frame_rate(OMX_S64 act_timestamp, bool min_delta = false);
+    void set_frame_rate(OMX_S64 act_timestamp);
     void handle_extradata(OMX_BUFFERHEADERTYPE *p_buf_hdr);
     OMX_ERRORTYPE enable_extradata(OMX_U32 requested_extradata, bool enable = true);
     void append_interlace_extradata(OMX_OTHER_EXTRADATATYPE *extra);
@@ -661,8 +661,6 @@ private:
     OMX_S64 prev_ts;
     bool rst_prev_ts;
     OMX_U32 frm_int;
-    OMX_U32 frm_int_top;
-    OMX_U32 frm_int_bot;
 
     struct vdec_allocatorproperty op_buf_rcnfg;
     bool in_reconfig;
