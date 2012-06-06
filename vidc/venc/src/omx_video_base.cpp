@@ -250,6 +250,7 @@ omx_video::omx_video(): m_state(OMX_StateInvalid),
   memset(&m_cmp,0,sizeof(m_cmp));
   memset(&m_pCallbacks,0,sizeof(m_pCallbacks));
 
+
   pthread_mutex_init(&m_lock, NULL);
   sem_init(&m_cmd_lock,0,0);
 }
@@ -2183,6 +2184,9 @@ OMX_ERRORTYPE  omx_video::use_output_buffer(
   OMX_BUFFERHEADERTYPE       *bufHdr= NULL; // buffer header
   unsigned                         i= 0; // Temporary counter
   unsigned char *buf_addr = NULL;
+#ifdef BADGER
+  int align_size;
+#endif
 
   DEBUG_PRINT_HIGH("\n Inside use_output_buffer()");
   if(bytes != m_sOutPortDef.nBufferSize)
@@ -2278,10 +2282,17 @@ OMX_ERRORTYPE  omx_video::use_output_buffer(
       if(!m_use_output_pmem)
       {
 #ifdef USE_ION
-        m_pOutput_ion[i].ion_device_fd = alloc_map_ion_memory(
+#ifdef BADGER
+      align_size = ((m_sOutPortDef.nBufferSize + 4095)/4096) * 4096;
+      m_pOutput_ion[i].ion_device_fd = alloc_map_ion_memory(align_size,
+                                         &m_pOutput_ion[i].ion_alloc_data,
+                                         &m_pOutput_ion[i].fd_ion_data,UNCACHED);
+#else
+      m_pOutput_ion[i].ion_device_fd = alloc_map_ion_memory(
                                          m_sOutPortDef.nBufferSize,
                                          &m_pOutput_ion[i].ion_alloc_data,
                                          &m_pOutput_ion[i].fd_ion_data,CACHED);
+#endif
       if(m_pOutput_ion[i].ion_device_fd < 0) {
         DEBUG_PRINT_ERROR("\nERROR:ION device open() Failed");
         return OMX_ErrorInsufficientResources;
@@ -2303,8 +2314,13 @@ OMX_ERRORTYPE  omx_video::use_output_buffer(
 #endif
         m_pOutput_pmem[i].size = m_sOutPortDef.nBufferSize;
         m_pOutput_pmem[i].offset = 0;
-        m_pOutput_pmem[i].buffer = (unsigned char *)mmap(NULL,m_pOutput_pmem[i].size,PROT_READ|PROT_WRITE,
-                                                         MAP_SHARED,m_pOutput_pmem[i].fd,0);
+#ifdef BADGER
+      m_pOutput_pmem[i].buffer = (unsigned char *)mmap(NULL,align_size,PROT_READ|PROT_WRITE,
+                                                       MAP_SHARED,m_pOutput_pmem[i].fd,0);
+#else
+      m_pOutput_pmem[i].buffer = (unsigned char *)mmap(NULL,m_pOutput_pmem[i].size,PROT_READ|PROT_WRITE,
+                                                       MAP_SHARED,m_pOutput_pmem[i].fd,0);
+#endif
         if(m_pOutput_pmem[i].buffer == MAP_FAILED)
         {
           DEBUG_PRINT_ERROR("\nERROR: mmap() Failed");
@@ -2759,8 +2775,10 @@ OMX_ERRORTYPE  omx_video::allocate_output_buffer(
   OMX_ERRORTYPE eRet = OMX_ErrorNone;
   OMX_BUFFERHEADERTYPE       *bufHdr= NULL; // buffer header
   unsigned                         i= 0; // Temporary counter
-
-  DEBUG_PRINT_HIGH("\n allocate_output_buffer()::");
+#ifdef BADGER
+  int align_size;
+#endif
+  DEBUG_PRINT_HIGH("\n allocate_output_buffer()for %d bytes", bytes);
   if(!m_out_mem_ptr)
   {
     int nBufHdrSize        = 0;
@@ -2835,13 +2853,21 @@ OMX_ERRORTYPE  omx_video::allocate_output_buffer(
     if(i < m_sOutPortDef.nBufferCountActual)
     {
 #ifdef USE_ION
+#ifdef BADGER
+      align_size = ((m_sOutPortDef.nBufferSize + 4095)/4096) * 4096;
+      m_pOutput_ion[i].ion_device_fd = alloc_map_ion_memory(align_size,
+                                       &m_pOutput_ion[i].ion_alloc_data,
+                                       &m_pOutput_ion[i].fd_ion_data,UNCACHED);
+#else
       m_pOutput_ion[i].ion_device_fd = alloc_map_ion_memory(m_sOutPortDef.nBufferSize,
                                        &m_pOutput_ion[i].ion_alloc_data,
                                        &m_pOutput_ion[i].fd_ion_data,CACHED);
+#endif
       if(m_pOutput_ion[i].ion_device_fd < 0) {
         DEBUG_PRINT_ERROR("\nERROR:ION device open() Failed");
         return OMX_ErrorInsufficientResources;
       }
+
       m_pOutput_pmem[i].fd = m_pOutput_ion[i].fd_ion_data.fd;
 #else
       m_pOutput_pmem[i].fd = open (MEM_DEVICE,O_RDWR);
@@ -2858,8 +2884,13 @@ OMX_ERRORTYPE  omx_video::allocate_output_buffer(
 #endif
       m_pOutput_pmem[i].size = m_sOutPortDef.nBufferSize;
       m_pOutput_pmem[i].offset = 0;
+#ifdef BADGER
+      m_pOutput_pmem[i].buffer = (unsigned char *)mmap(NULL,align_size,PROT_READ|PROT_WRITE,
+                                                       MAP_SHARED,m_pOutput_pmem[i].fd,0);
+#else
       m_pOutput_pmem[i].buffer = (unsigned char *)mmap(NULL,m_pOutput_pmem[i].size,PROT_READ|PROT_WRITE,
                                                        MAP_SHARED,m_pOutput_pmem[i].fd,0);
+#endif
       if(m_pOutput_pmem[i].buffer == MAP_FAILED)
       {
         DEBUG_PRINT_ERROR("\nERROR: MMAP_FAILED in o/p alloc buffer");
@@ -3358,7 +3389,7 @@ OMX_ERRORTYPE  omx_video::empty_this_buffer_proxy(OMX_IN OMX_HANDLETYPE         
             buffer->nFilledLen);
     DEBUG_PRINT_LOW("memcpy() done in ETBProxy for i/p Heap UseBuf");
   }
-#ifdef _COPPER_
+#ifdef BADGER
   if(dev_empty_buf(buffer, pmem_data_buf,nBufIndex,m_pInput_pmem[nBufIndex].fd) != true)
 #else
   if(dev_empty_buf(buffer, pmem_data_buf,0,0) != true)
