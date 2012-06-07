@@ -1199,6 +1199,7 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
 	unsigned int   alignment = 0,buffer_size = 0;
 	int fds[2];
 	int r,ret=0;
+	bool codec_ambiguous = false;
 	OMX_STRING device_name = "/dev/video32";
 
 	drv_ctx.video_driver_fd = open("/dev/video32", O_RDWR);
@@ -1291,8 +1292,10 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
 		strlcpy((char *)m_cRole, "video_decoder.divx",OMX_MAX_STRINGNAME_SIZE);
 		DEBUG_PRINT_ERROR ("\n DIVX 4 Decoder selected");
 		drv_ctx.decoder_format = VDEC_CODECTYPE_DIVX_4;
+		output_capability = V4L2_PIX_FMT_DIVX;
 		eCompressionFormat = (OMX_VIDEO_CODINGTYPE)QOMX_VIDEO_CodingDivx;
 		codec_type_parse = CODEC_TYPE_DIVX;
+		codec_ambiguous = true;
 		m_frame_parser.init_start_codes (codec_type_parse);
 
 	}
@@ -1302,8 +1305,10 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
 		strlcpy((char *)m_cRole, "video_decoder.divx",OMX_MAX_STRINGNAME_SIZE);
 		DEBUG_PRINT_ERROR ("\n DIVX 5/6 Decoder selected");
 		drv_ctx.decoder_format = VDEC_CODECTYPE_DIVX_6;
+		output_capability = V4L2_PIX_FMT_DIVX;
 		eCompressionFormat = (OMX_VIDEO_CODINGTYPE)QOMX_VIDEO_CodingDivx;
 		codec_type_parse = CODEC_TYPE_DIVX;
+		codec_ambiguous = true;
 		m_frame_parser.init_start_codes (codec_type_parse);
 
 	}
@@ -1406,6 +1411,27 @@ OMX_ERRORTYPE omx_vdec::component_init(OMX_STRING role)
 			printf("Failed to set format on capture port\n");
 				}
 		printf("\n Set Format was successful \n ");
+		if (codec_ambiguous) {
+			if (output_capability == V4L2_PIX_FMT_DIVX) {
+				struct v4l2_control divx_ctrl;
+
+				if (drv_ctx.decoder_format == VDEC_CODECTYPE_DIVX_4) {
+					divx_ctrl.id = V4L2_MPEG_VIDC_VIDEO_DIVX_FORMAT_4;
+				} else if (drv_ctx.decoder_format == VDEC_CODECTYPE_DIVX_5) {
+					divx_ctrl.id = V4L2_MPEG_VIDC_VIDEO_DIVX_FORMAT_5;
+				} else {
+					divx_ctrl.id = V4L2_MPEG_VIDC_VIDEO_DIVX_FORMAT_5;
+				}
+
+				divx_ctrl.value = V4L2_CID_MPEG_VIDC_VIDEO_DIVX_FORMAT;
+				ret = ioctl(drv_ctx.video_driver_fd, VIDIOC_S_CTRL, &fmt);
+				if (ret) {
+					DEBUG_PRINT_ERROR("Failed to set divx version\n");
+				}
+			} else {
+				DEBUG_PRINT_ERROR("Codec should not be ambiguous");
+			}
+		}
 
 		fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 		fmt.fmt.pix_mp.height = drv_ctx.video_resolution.frame_height;
@@ -4460,7 +4486,7 @@ OMX_ERRORTYPE  omx_vdec::allocate_input_buffer(
     buf.m.planes = &plane;
     buf.length = 1;
 
-     DEBUG_PRINT_LOW("\n Set the Output Buffer Idx: %d Addr: %x", i, drv_ctx.ptr_outputbuffer[i]);
+     DEBUG_PRINT_LOW("\n Set the Output Buffer Idx: %d Addr: %x", i, drv_ctx.ptr_inputbuffer[i]);
 
      rc = ioctl(drv_ctx.video_driver_fd, VIDIOC_PREPARE_BUF, &buf);
     
