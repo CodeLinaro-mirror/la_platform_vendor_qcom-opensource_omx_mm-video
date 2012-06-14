@@ -427,7 +427,9 @@ void *get_omx_component_factory_fn(void)
 VideoHeap::VideoHeap(int devicefd, size_t size, void* base,
                      struct ion_handle *handle, int ionMapfd)
 {
-    ionInit(devicefd, base, size, 0 , MEM_DEVICE,handle,ionMapfd);
+    m_ion_device_fd = devicefd;
+    m_ion_handle = handle;
+    MemoryHeapBase::init(ionMapfd, base, size, 0, MEM_DEVICE);
 }
 #else
 VideoHeap::VideoHeap(int fd, size_t size, void* base)
