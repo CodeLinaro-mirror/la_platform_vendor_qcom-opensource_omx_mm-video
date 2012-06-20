@@ -349,7 +349,7 @@ m_heap_ptr(NULL)
 
    m_vendor_config.pData = NULL;
    m_bWaitForResource = false;
-   m_color_format = (OMX_COLOR_FORMATTYPE)OMX_QCOM_COLOR_FormatYVU420SemiPlanar;
+   m_color_format = (OMX_COLOR_FORMATTYPE)QOMX_COLOR_FormatYVU420SemiPlanar;
    return;
 }
 
@@ -2441,7 +2441,7 @@ OMX_ERRORTYPE omx_vdec::get_parameter(OMX_IN OMX_HANDLETYPE hComp,
             } else if (0 == portFmt->nIndex) {
                portFmt->eColorFormat =
                    (OMX_COLOR_FORMATTYPE)
-                   OMX_QCOM_COLOR_FormatYVU420SemiPlanar;
+                   QOMX_COLOR_FormatYVU420SemiPlanar;
                portFmt->eCompressionFormat =
                    OMX_VIDEO_CodingUnused;
             } else {
