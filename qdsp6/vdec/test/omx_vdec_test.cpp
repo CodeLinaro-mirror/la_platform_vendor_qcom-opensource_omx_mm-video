@@ -1416,7 +1416,7 @@ int Play_Decoder()
 	CONFIG_VERSION_SIZE(colorFormat);
 	colorFormat.nPortIndex = 1;
 	if (!is_yamato) {
-	  colorFormat.eColorFormat = (OMX_COLOR_FORMATTYPE) OMX_QCOM_COLOR_FormatYVU420SemiPlanar;
+	  colorFormat.eColorFormat = (OMX_COLOR_FORMATTYPE) QOMX_COLOR_FormatYVU420SemiPlanar;
           printf("color format nv21 %d\n", colorFormat.eColorFormat);
         }
 	else {
