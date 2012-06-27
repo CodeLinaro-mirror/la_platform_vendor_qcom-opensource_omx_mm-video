@@ -7247,16 +7247,9 @@ OMX_ERRORTYPE omx_vdec::push_input_h264 (OMX_HANDLETYPE hComp)
         }
         pdest_frame->nTimeStamp = h264_scratch.nTimeStamp;
         pdest_frame->nFlags = h264_scratch.nFlags | psource_frame->nFlags;
-#ifdef MAX_RES_720P
-        if (frame_count == 0)
-        {
-           DEBUG_PRINT_HIGH("No frames sent to driver yet, "
-              "So send zero length EOS buffer");
-           pdest_frame->nFilledLen = 0;
-        }
-#endif
-        DEBUG_PRINT_LOW("pdest_frame->nFilledLen = %d, nFlags = 0x%x, TimeStamp = %x",
-                     pdest_frame->nFilledLen, pdest_frame->nFlags, pdest_frame->nTimeStamp);
+
+        DEBUG_PRINT_LOW("\n pdest_frame->nFilledLen =%d TimeStamp = %x",
+                     pdest_frame->nFilledLen,pdest_frame->nTimeStamp);
         DEBUG_PRINT_LOW("\n Push AU frame number %d to driver", frame_count++);
 #ifndef PROCESS_EXTRADATA_IN_OUTPUT_PORT
         if (client_extradata & OMX_TIMEINFO_EXTRADATA)
