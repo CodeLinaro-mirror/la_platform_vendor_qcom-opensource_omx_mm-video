@@ -153,6 +153,7 @@ protected:
   encoder_media_buffer_type meta_buffers[MAX_NUM_INPUT_BUFFERS];
   OMX_BUFFERHEADERTYPE meta_buffer_hdr[MAX_NUM_INPUT_BUFFERS];
   bool mUseProxyColorFormat;
+  bool get_syntaxhdr_enable;
 #endif
 public:
   omx_video();  // constructor

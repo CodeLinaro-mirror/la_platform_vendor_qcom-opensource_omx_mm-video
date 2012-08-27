@@ -66,11 +66,13 @@ omx_venc::omx_venc()
   memset(meta_buffer_hdr,0,sizeof(meta_buffer_hdr));
   memset(meta_buffers,0,sizeof(meta_buffers));
   mUseProxyColorFormat = false;
+  get_syntaxhdr_enable = false;
 #endif
 }
 
 omx_venc::~omx_venc()
 {
+  get_syntaxhdr_enable = false;
   //nothing to do
 }
 
@@ -136,6 +138,11 @@ OMX_ERRORTYPE omx_venc::component_init(OMX_STRING role)
   {
     return eRet;
   }
+
+#ifdef ENABLE_GET_SYNTAX_HDR
+  get_syntaxhdr_enable = true;
+  DEBUG_PRINT_HIGH("Get syntax header enabled");
+#endif
 
   handle = new venc_dev(this);
 

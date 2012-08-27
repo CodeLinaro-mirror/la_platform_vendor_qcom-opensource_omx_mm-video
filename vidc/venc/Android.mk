@@ -26,10 +26,12 @@ libmm-venc-def += -DMAX_RES_720P
 endif
 ifeq ($(call is-board-platform,msm8660),true)
 libmm-venc-def += -DMAX_RES_1080P
+libmm-venc-def += -UENABLE_GET_SYNTAX_HDR
 endif
 ifeq ($(call is-board-platform,msm8960),true)
 libmm-venc-def += -DMAX_RES_1080P
 libmm-venc-def += -DMAX_RES_1080P_EBI
+libmm-venc-def += -UENABLE_GET_SYNTAX_HDR
 endif
 ifeq ($(call is-board-platform,copper),true)
 libmm-venc-def += -DMAX_RES_1080P

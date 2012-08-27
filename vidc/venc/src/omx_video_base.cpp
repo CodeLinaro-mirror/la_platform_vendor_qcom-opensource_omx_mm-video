@@ -1776,6 +1776,12 @@ OMX_ERRORTYPE  omx_video::get_parameter(OMX_IN OMX_HANDLETYPE     hComp,
          eRet = OMX_ErrorBadParameter;
          break;
        }
+       if (get_syntaxhdr_enable == false)
+       {
+         DEBUG_PRINT_ERROR("ERROR: get_parameter: Get syntax header disabled");
+         eRet = OMX_ErrorUnsupportedIndex;
+         break;
+       }
        BITMASK_SET(&m_flags, OMX_COMPONENT_LOADED_START_PENDING);
        if(dev_loaded_start())
        {
